@@ -59,7 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     ev = sub.add_parser("eval", help="golden sets and metrics")
     ev.add_argument(
-        "what", choices=["golden-export", "retrieval", "tagging", "injection", "conversation"]
+        "what",
+        choices=["golden-export", "retrieval", "tagging", "injection", "conversation", "judge"],
     )
     ev.add_argument("--only", help="conversation: run scenarios whose name contains this")
     ev.add_argument("--target", choices=["test", "live"], default="live")
@@ -262,6 +263,22 @@ def _cmd_gaps(args: argparse.Namespace) -> int:
     return 1 if pg or fg or missing_avail else 0
 
 
+def _judge_sim() -> int:
+    """P7.2: seeded-pattern simulation with the live Opus judge (scratch *_test database)."""
+    from agent.config import load_config
+    from agent.evals import judge_sim
+    from agent.llm import AnthropicLLM, LLMClient
+
+    cfg = load_config()
+    llm = LLMClient(AnthropicLLM(), "eval-judge", False, cfg.llm.monthly_budget_usd)
+    ok, detail = judge_sim.run(llm)
+    print(
+        f"judge simulation: {'PASS' if ok else 'FAIL'} - {detail};"
+        f" cost ${llm.usage['cost_usd']:.3f}"
+    )
+    return 0 if ok else 1
+
+
 def _conversation_suite(only: str | None) -> int:
     from agent.config import load_config
     from agent.evals.conversation import SCENARIOS, run_suite
@@ -332,6 +349,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         return _injection_suite()
     if args.what == "conversation":
         return _conversation_suite(args.only)
+    if args.what == "judge":
+        return _judge_sim()
     out = golden.labels_dir()
     as_of = SystemClock().now()
     if args.what == "tagging":
