@@ -23,7 +23,7 @@ from agent.generate.screen import ScreenResult, screen
 from agent.inbox.retrieval import search
 from agent.schedule import calendar as cal
 
-PACKET_VERSION = 1
+PACKET_VERSION = 2  # v2: portfolio checks (weights only) per candidate
 MAX_CANDIDATES = 8
 MAX_EXCERPTS = 8
 EXCERPT_CHARS = 900
@@ -231,10 +231,57 @@ def contribution_context(run_date: dt.date) -> dict:
     return {"next_expected": nxt.isoformat() if nxt else None, "window_open": open_window}
 
 
+def portfolio_checks(conn, cfg: AppConfig, results: list[ScreenResult], as_of: dt.datetime):
+    """P6.4: run the portfolio checks for every screen survivor. Returns (packet context,
+    {ticker: PickCheck}). Context has weights and counts only."""
+    from agent.generate.screen import _prices, compute_metrics, daily_returns, weekly_returns
+    from agent.portfolio import checks as pchk
+
+    spy = weekly_returns(
+        daily_returns(_prices(conn, "SPY", as_of, (as_of - dt.timedelta(days=800)).date()))
+    )
+
+    def beta_of(t: str) -> float | None:
+        return compute_metrics(conn, t, spy, as_of).beta
+
+    alias = cfg.broker.taxable_alias if getattr(cfg, "broker", None) else "taxable"
+    port = pchk.load_portfolio(conn, alias, as_of, beta_of, cfg.policy.fallback_contribution_usd)
+    size = pchk.sizing(port.cash, cfg.policy)
+    out = {}
+    for r in results:
+        if not r.passed:
+            continue
+        cand = pchk.Candidate(r.ticker, r.sector_etf, r.sic, r.metrics.beta)
+        flag = pchk.wash_sale_flag(conn, alias, r.ticker, as_of)
+        out[r.ticker] = pchk.check_pick(port, cand, size.per_position, cfg.policy, flag)
+    total = port.total
+    ctx = {
+        "snapshot": port.as_of.isoformat() if port.as_of else None,
+        "cash_source": "fallback assumption" if port.cash_is_fallback else "broker sync",
+        "cash_weight": round(port.cash / total, 4)
+        if total > 0 and not port.cash_is_fallback
+        else None,
+        "names_this_period": size.max_names,
+        "no_cash": size.no_cash,
+        "holdings_weights": {
+            t: round(h.value / total, 4)
+            for t, h in sorted(port.holdings.items(), key=lambda kv: -kv[1].value)
+        }
+        if total > 0 and not port.cash_is_fallback
+        else {},
+    }
+    return ctx, out
+
+
 def build_packet(
     conn: psycopg.Connection, cfg: AppConfig, embedder, as_of: dt.datetime, run_date: dt.date
 ) -> Packet:
     results = screen(conn, cfg.universe.tickers, as_of, cfg.policy)
+    port_ctx, checks_by_ticker = portfolio_checks(conn, cfg, results, as_of)
+    for r in results:  # P6.4: concentration / portfolio-beta limits exclude a candidate too
+        pc = checks_by_ticker.get(r.ticker)
+        if r.passed and pc is not None and not pc.passed:
+            r.passed, r.reasons = False, [*r.reasons, *pc.reasons]
     passed = [r for r in results if r.passed][:MAX_CANDIDATES]
     candidates = []
     for r in passed:
@@ -247,7 +294,10 @@ def build_packet(
                 "score": r.score,
                 "signals": r.signals,
                 "excerpts": excerpts_for(conn, embedder, r, as_of),
-                "position": None,  # Phase 6: weight in the taxable account (weights, not dollars)
+                # weights in the taxable account after a typical-size pick (never dollars)
+                "position": checks_by_ticker[r.ticker].for_packet()
+                if r.ticker in checks_by_ticker
+                else None,
             }
         )
     body = {
@@ -263,6 +313,7 @@ def build_packet(
         "newsletters": newsletters(conn, as_of),
         "memory": memory(conn),
         "contribution": contribution_context(run_date),
+        "portfolio": port_ctx,
     }
     return Packet(body, packet_hash(body))
 
