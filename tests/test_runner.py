@@ -66,7 +66,7 @@ def test_stub_job_runs_under_its_role(rt):
 
 def test_recover_runs_missed_jobs_and_posts_digest(rt, monkeypatch):
     ran = []
-    for name in ("ingest-evening", "ingest-morning", "report", "newsletter-poll"):
+    for name in [n for n in runner.HANDLERS if n != "recover"]:  # never real work or LLM calls
         monkeypatch.setitem(runner.HANDLERS, name, lambda r, c, n=name: ran.append(n))
     r = rt(at_et(FRI, 13, 0))  # back after noon: Thursday's and Friday's reports are folded
     with psycopg.connect(r.dsn("scheduler")) as sc:

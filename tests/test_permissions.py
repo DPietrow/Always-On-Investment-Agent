@@ -69,6 +69,7 @@ EXPECTED: dict[str, dict[str, set[str]]] = {
         "core.broker_positions": RIU,
         "core.broker_txns": RIU,
         "agent.trade_claims": RIU,
+        "agent.contribution_periods": RIU,
         **JOB_LOG,
     },
     "agent_reader": {
