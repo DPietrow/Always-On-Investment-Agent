@@ -69,7 +69,7 @@ def test_messages_fit_discord_and_tag_first():
     ok = gate.proposal_messages(7, "diag " * 400, big_diff, PASS)
     assert "[proposal #7]" in ok[0] and "React ✅" in ok[0] and "60% -> 100%" in ok[0]
     assert all(len(p) <= 1900 for p in ok) and len(ok) == 1 + gate.MAX_DIFF_PARTS
-    assert not any("[proposal #" in p for p in ok[1:])
+    assert all(p.startswith("[proposal #7] diff ") for p in ok[1:])  # ✅ counts on any part
     blocked = gate.proposal_messages(8, "diag", "+x", BLOCK)
     assert "[proposal #" not in blocked[0] and "blocked" in blocked[0]
     assert "did not improve" in blocked[0]
@@ -183,3 +183,19 @@ def test_stale_proposal_is_superseded_not_approved(migrated_dsn, reader_dsn, rep
             == "superseded"
         )
     assert not (tmp_path / "wt").exists()  # nothing committed
+
+
+@pytest.mark.db
+def test_post_proposal_records_every_part(migrated_dsn, reader_dsn):
+    from agent.outbox import FakeDiscord
+
+    with psycopg.connect(migrated_dsn) as c:
+        c.execute("TRUNCATE agent.messages CASCADE")
+        c.commit()
+    fake = FakeDiscord()
+    diff = "\n".join(f"+line {i} " + "x" * 80 for i in range(40))
+    gate.post_proposal(fake, reader_dsn, "100000000000000023", 9, "diag", diff, PASS, NOW)
+    with psycopg.connect(migrated_dsn) as c:
+        bodies = [b for (b,) in c.execute("SELECT body FROM agent.messages ORDER BY msg_id")]
+    assert len(bodies) == len(fake.posts) >= 2
+    assert all(gate.proposal_from_message(b) == 9 for b in bodies)

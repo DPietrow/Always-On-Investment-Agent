@@ -47,7 +47,8 @@ def record_verdict(conn: psycopg.Connection, pid: int, verdict: Verdict, now: dt
 
 def proposal_messages(pid: int, diagnosis: str, diff: str, verdict: Verdict) -> list[str]:
     """The #proposals post, split to fit Discord: the first message carries the tag, the
-    summary and the ✅ invitation (the bot reacts to that one); the diff follows."""
+    summary and the ✅ invitation; the diff follows. Every part of a passing proposal carries
+    the tag, so the owner's ✅ counts on any of them."""
     v = verdict.summary()
     t = v["target"]
     scores = f"{t}: {v['baseline'].get(t, 0):.0%} -> {v['candidate'].get(t, 0):.0%}"
@@ -56,7 +57,7 @@ def proposal_messages(pid: int, diagnosis: str, diff: str, verdict: Verdict) -> 
     if verdict.passed:
         head = (
             f"**Change proposal** [proposal #{pid}]{nl}{diag}{nl}{nl}Replay: {scores}; passed "
-            "the regression rule. React ✅ on this message to approve (commits locally on "
+            "the regression rule. React ✅ to approve (commits locally on "
             "`prompts/approved`; you push). Diff below."
         )
     else:
@@ -74,7 +75,13 @@ def proposal_messages(pid: int, diagnosis: str, diff: str, verdict: Verdict) -> 
         chunk.append(line)
     if chunk:
         parts.append("```diff" + nl + nl.join(chunk) + nl + "```")
-    return parts[: 1 + MAX_DIFF_PARTS]
+    parts = parts[: 1 + MAX_DIFF_PARTS]
+    if verdict.passed and len(parts) > 1:
+        n = len(parts) - 1
+        parts = [parts[0]] + [
+            f"[proposal #{pid}] diff {i}/{n}" + nl + p for i, p in enumerate(parts[1:], 1)
+        ]
+    return parts
 
 
 def post_proposal(
@@ -87,19 +94,19 @@ def post_proposal(
     verdict: Verdict,
     now: dt.datetime,
 ) -> str:
-    """Post every part to #proposals; record the first (tagged) one so the bot can find it."""
+    """Post every part to #proposals and record each one, so the bot finds the owner's ✅ on
+    whichever part it lands."""
     parts = proposal_messages(pid, diagnosis, diff, verdict)
-    first = outbox.post("proposals", parts[0])
-    for part in parts[1:]:
-        outbox.post("proposals", part)
+    ids = [outbox.post("proposals", part) for part in parts]
     with psycopg.connect(reader_dsn) as reader:  # agent_reader may insert messages
-        reader.execute(
-            "INSERT INTO agent.messages (discord_id, channel_id, author, body, sent_at)"
-            " VALUES (%s, %s, 'agent', %s, %s) ON CONFLICT (discord_id) DO NOTHING",
-            (first, channel_id, parts[0], now),
-        )
+        for mid, part in zip(ids, parts, strict=True):
+            reader.execute(
+                "INSERT INTO agent.messages (discord_id, channel_id, author, body, sent_at)"
+                " VALUES (%s, %s, 'agent', %s, %s) ON CONFLICT (discord_id) DO NOTHING",
+                (mid, channel_id, part, now),
+            )
         reader.commit()
-    return first
+    return ids[0]
 
 
 def proposal_from_message(text: str) -> int | None:
