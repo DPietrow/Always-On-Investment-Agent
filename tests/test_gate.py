@@ -199,3 +199,43 @@ def test_post_proposal_records_every_part(migrated_dsn, reader_dsn):
         bodies = [b for (b,) in c.execute("SELECT body FROM agent.messages ORDER BY msg_id")]
     assert len(bodies) == len(fake.posts) >= 2
     assert all(gate.proposal_from_message(b) == 9 for b in bodies)
+
+
+@pytest.mark.db
+def test_failed_commit_is_retried_on_next_check(
+    migrated_dsn, reader_dsn, repo, tmp_path, monkeypatch
+):
+    with psycopg.connect(migrated_dsn) as c:
+        c.execute("TRUNCATE agent.change_proposals, agent.messages CASCADE")
+        pid = _proposal(c, PASS)
+        c.execute(
+            "INSERT INTO agent.messages (discord_id, channel_id, author, body, sent_at)"
+            " VALUES ('9401', '100000000000000023', 'agent', %s, %s)",
+            (f"[proposal #{pid}]", NOW),
+        )
+        c.commit()
+    sent = []
+    bot = BotCore(
+        OWNER,
+        reader_dsn,
+        LLMClient(None, "chat", True, 45.0),
+        SimClock(NOW),
+        lambda where, text: sent.append(text) or str(9500 + len(sent)),
+        None,
+        gate_repo=repo,
+        gate_worktree=tmp_path / "wt",
+    )
+    real_git, calls = gate._git, {"n": 0}
+
+    def flaky(cwd, *args):
+        if args[0] == "commit" and calls["n"] == 0:
+            calls["n"] += 1
+            raise gate.GateError("git commit failed: hook not found")
+        return real_git(cwd, *args)
+
+    monkeypatch.setattr(gate, "_git", flaky)
+    bot.on_reaction(Reaction("9401", "✅", OWNER))
+    assert "approved, but not committed" in sent[-1]
+    assert bot.on_reaction(Reaction("9401", "✅", OWNER)) == "approved"  # retried
+    assert "committed locally" in sent[-1] and gate.committed(repo, pid)
+    assert bot.on_reaction(Reaction("9401", "✅", OWNER)) == "not approved"  # done: no repeat

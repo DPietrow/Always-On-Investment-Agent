@@ -707,8 +707,9 @@ def _cmd_bot(args: argparse.Namespace) -> int:
     from agent.llm import AnthropicLLM, LLMClient
 
     cfg = load_config()
-    target = "live" if cfg.environment == "live" else "test"
-    reader = db.role_dsn("agent_reader", target, cfg)
+    # Same database as the scheduled jobs (agent run): the live one. `environment` only picks
+    # the Discord channels (test channels until go-live).
+    reader = db.role_dsn("agent_reader", "live", cfg)
     llm = LLMClient(AnthropicLLM(), "chat", False, cfg.llm.monthly_budget_usd)
 
     def factory(send):

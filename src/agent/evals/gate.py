@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -114,6 +116,31 @@ def proposal_from_message(text: str) -> int | None:
     return int(m[1]) if m else None
 
 
+def _full_path_env() -> dict[str, str]:
+    """The environment with the full Windows PATH (machine + user from the registry), so the
+    repo's pre-commit hooks (gitleaks, ruff) are found even when this process was started with
+    a short PATH (e.g. by Task Scheduler or a bare shell)."""
+    env = dict(os.environ)
+    if sys.platform == "win32":
+        import winreg
+
+        parts = [env.get("PATH", "")]
+        for hive, key in (
+            (
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            ),
+            (winreg.HKEY_CURRENT_USER, "Environment"),
+        ):
+            try:
+                with winreg.OpenKey(hive, key) as k:
+                    parts.append(os.path.expandvars(winreg.QueryValueEx(k, "Path")[0]))
+            except OSError:
+                continue
+        env["PATH"] = os.pathsep.join(p for p in parts if p)
+    return env
+
+
 def _git(repo: Path, *args: str) -> str:
     res = subprocess.run(  # noqa: S603 - fixed argument lists, no shell
         ["git", *args],  # noqa: S607 - git from PATH, like the rest of the tooling
@@ -122,6 +149,7 @@ def _git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         check=False,
+        env=_full_path_env(),
     )
     if res.returncode != 0:
         raise GateError(f"git {args[0]} failed: {res.stderr.strip()[-300:]}")
@@ -153,7 +181,8 @@ def commit_approved(
         _git(repo, "worktree", "add", str(worktree), BRANCH)
     target = worktree / TARGET
     current = target.read_bytes().replace(b"\r\n", b"\n") if target.exists() else b""
-    if hashlib.sha256(current).hexdigest() != base_sha256:
+    already_written = current == new_text.encode("utf-8")  # a retry after a failed commit
+    if not already_written and hashlib.sha256(current).hexdigest() != base_sha256:
         raise GateError(
             "the generator prompt changed since this proposal was made; "
             "the judge will propose again against the current version"
@@ -169,6 +198,14 @@ def commit_approved(
         "Approved by the owner with ✅ in #proposals after passing the replay regression rule.",
     )
     return Applied(_git(worktree, "rev-parse", "--short", "HEAD"), worktree)
+
+
+def committed(repo: Path, pid: int) -> bool:
+    """True if ``prompts/approved`` already has the commit for this proposal."""
+    if not _git(repo, "branch", "--list", BRANCH):
+        return False
+    log = _git(repo, "log", BRANCH, "--format=%s", "-n", "200")
+    return f"(proposal #{pid})" in log
 
 
 def current_prompt_sha(repo: Path, worktree: Path, base_branch: str = "HEAD") -> str:
@@ -217,9 +254,10 @@ def approve(
         )
     ok = reader.execute("SELECT agent.approve_proposal(%s, %s)", (pid, now)).fetchone()[0]
     reader.commit()
-    if not ok:
-        return f"Proposal #{pid} can't be approved (already decided, or it didn't pass the replay)."
     row = reader.execute("SELECT * FROM agent.approved_proposal_text(%s)", (pid,)).fetchone()
+    if not ok and (row is None or committed(repo, pid)):
+        return f"Proposal #{pid} can't be approved (already decided, or it didn't pass the replay)."
+    # newly approved, or approved earlier but the local commit failed: (re)try the commit
     try:
         applied = commit_approved(repo, worktree, pid, row[0], row[1], row[2], base_branch)
     except GateError as e:
