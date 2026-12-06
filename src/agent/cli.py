@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from pathlib import Path
 
 from agent import __version__
 
@@ -67,6 +68,10 @@ def build_parser() -> argparse.ArgumentParser:
     bk.add_argument("what", choices=["nightly", "offsite", "restore-drill"])
     bk.add_argument("--target", choices=["live", "test"], default="live")
     bk.add_argument("--file", help="restore-drill: dump to restore (default: newest offsite)")
+
+    tk = sub.add_parser("tasks", help="Task Scheduler definitions (P5.5; no registration)")
+    tk.add_argument("what", choices=["list", "export"])
+    tk.add_argument("--out", type=Path, help="export: folder for the XML files")
 
     bot = sub.add_parser("bot", help="run the Discord gateway bot (owner-only)")
     bot.add_argument("--once", action="store_true", help="connect, catch up, report, exit")
@@ -371,6 +376,22 @@ def _cmd_backup(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_tasks(args: argparse.Namespace) -> int:
+    from agent.schedule import tasks
+
+    repo = Path(__file__).resolve().parents[2]
+    if args.what == "list":
+        for row in tasks.listing(repo):
+            print(row)
+        return 0
+    out = args.out or Path.home() / ".investment-agent" / "tasks"
+    paths = tasks.export(repo, out)
+    bad = {p.name: tasks.validate(p.read_text(encoding="utf-16")) for p in paths}
+    bad = {k: v for k, v in bad.items() if v}
+    print(f"exported {len(paths)} task XML file(s) to {out}" + (f"; INVALID {bad}" if bad else ""))
+    return 1 if bad else 0
+
+
 def _cmd_bot(args: argparse.Namespace) -> int:
     from agent import db
     from agent.chat.bot import BotCore, run_bot
@@ -561,6 +582,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "contract": _cmd_contract,
         "auth": _cmd_auth,
         "bot": _cmd_bot,
+        "tasks": _cmd_tasks,
         "backup": _cmd_backup,
         "index": _cmd_index,
         "eval": _cmd_eval,
