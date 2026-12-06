@@ -12,7 +12,7 @@ from psycopg import sql
 
 pytestmark = pytest.mark.db
 
-ROLES = ["ingest_writer", "broker_sync", "agent_reader", "evaluator"]
+ROLES = ["ingest_writer", "broker_sync", "agent_reader", "evaluator", "scheduler", "backup"]
 PRIVS = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"]
 CORE = [
     "core.prices_daily",
@@ -93,12 +93,21 @@ EXPECTED: dict[str, dict[str, set[str]]] = {
         "agent.change_proposals": RIU,
         **JOB_LOG,
     },
+    "scheduler": {
+        "agent.schedule_slots": RIU,
+        "agent.away_periods": R,
+        "agent.runs": R,
+        **JOB_LOG,
+    },
+    "backup": {},  # reads only through SET ROLE pg_read_all_data (NOINHERIT)
 }
 SCHEMA_USAGE = {
     "ingest_writer": {"raw", "core", "text", "agent"},
     "broker_sync": {"core", "agent"},
     "agent_reader": {"core", "text", "agent"},
     "evaluator": {"core", "agent"},
+    "scheduler": {"agent"},
+    "backup": set(),
 }
 
 

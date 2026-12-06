@@ -151,6 +151,8 @@ def test_beta_computed_from_prices(conn_with_universe):
     [
         ({"type": "exclude_ticker", "value": "EXM"}, True),
         ({"type": "exclude_sector", "value": "SMH"}, True),
+        ({"type": "exclude_sector", "value": "semiconductor stocks"}, True),  # word -> SIC 3674
+        ({"type": "exclude_sector", "value": "defense"}, False),
         ({"type": "beta_cap", "value": 1.1}, True),
         ({"type": "beta_cap", "value": 1.3}, False),
     ],
