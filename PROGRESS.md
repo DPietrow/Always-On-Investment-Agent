@@ -276,3 +276,9 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 - Gmail: account mail (trade confirmations, statements, tax forms, transfers, security notices) is skipped at fetch, before the raw store. The rule matches 6 of 63 stored emails (4 trade confirmations, 2 statements), no newsletters. Purging the 6 already stored needs the owner's OK (permanent delete; raw.documents is append-only).
 - Plan 10.5 violation fixed (found in H15): the chat tools used agent_reader, so the model's free-form SQL read broker lots, costs and market values. Migration 0023: chat_reader login (no broker tables, no contribution amounts) + core.portfolio_weights view (weight, average cost per share, unrealized return). Tools refuse any other login. Permission matrix extended.
 - Chat: latest_price tool (end-of-day closes, point in time); query_sql lists the main tables; chat prompt v3. Live: "What is ACMR trading at?" -> last close $41.62 (2026-12-04).
+
+## 2026-12-06 — owner decisions: recall bar 0.74, purge account mail, Berkshire ticker
+- Recall bar 0.74 (owner): live re-rank runs score 0.745-0.755, so 0.75 flipped between runs.
+- Purged the 6 account emails (4 trade confirmations, 2 statements) from text.documents (88 chunks, 2 tags cascade) and raw.documents (immutability trigger disabled and re-enabled in the same transaction). Label files: those rows' email text replaced with "[removed: account email]", labels kept (no score changes). Older encrypted backups still contain them until they rotate out.
+- Berkshire: N-PORT spells it BRKB; SEC/Tiingo use BRK-B. ETF holdings now map share-class tickers to the SEC spelling (canonical_ticker); universe row remapped, the stray BRKB listing removed. Running tiingo + finnhub ingest (live) to fetch BRK-B.
+- Next: phase close-out (verify phases 1-7, merge into main locally, tag).

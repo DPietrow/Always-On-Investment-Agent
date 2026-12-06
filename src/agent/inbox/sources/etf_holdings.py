@@ -56,6 +56,18 @@ def edgar_loader(user_agent: str) -> Loader:
     return load
 
 
+def canonical_ticker(ticker: str, known: set[str]) -> str:
+    """Fund filings spell share classes without a separator (BRKB) or with a dot (BRK.B); SEC
+    and Tiingo use a hyphen (BRK-B). Use the SEC spelling when it exists, else keep the input."""
+    t = ticker.strip().upper()
+    if t in known or not known:
+        return t
+    candidates = [t.replace(".", "-"), t.replace("/", "-")]
+    if len(t) >= 3 and t[-1] in "ABCDK" and t[:-1].isalpha():
+        candidates.append(f"{t[:-1]}-{t[-1]}")
+    return next((c for c in candidates if c in known), t)
+
+
 class EtfHoldings:
     name = "etf-holdings"
 
@@ -85,6 +97,7 @@ class EtfHoldings:
 
     def normalize(self, conn: psycopg.Connection, raw_id: int, payload: Payload) -> None:
         b = payload.body
+        known = {t for (t,) in conn.execute("SELECT ticker FROM core.securities")}
         with conn.cursor() as cur:
             cur.executemany(
                 "INSERT INTO core.universe_members (etf, ticker, weight, rank, reporting_period,"
@@ -92,7 +105,7 @@ class EtfHoldings:
                 [
                     (
                         b["etf"],
-                        r["ticker"],
+                        canonical_ticker(r["ticker"], known),
                         r["weight"],
                         i + 1,
                         b["reporting_period"],

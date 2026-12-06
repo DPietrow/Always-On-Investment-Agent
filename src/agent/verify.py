@@ -283,7 +283,7 @@ def _labels() -> list[CheckResult]:
                 recall_name,
                 "PASS" if recall >= golden.RECALL_BAR else "FAIL",
                 f"{recall:.3f} with the re-ranker (hybrid alone {hybrid:.3f}); "
-                "owner set the bar at 0.75 (H12, 2026-12-06)",
+                "owner set the bar at 0.74 (H12, 2026-12-06)",
             )
         )
     except (FileNotFoundError, ValueError):

@@ -103,3 +103,14 @@ def test_backfill_sources_stay_exact_live_sources_expand(conn):
     backfill.bind(conn)
     assert live.tickers == ["SPY", "NVDA"] and backfill.tickers == ["SPY"]
     conn.rollback()
+
+
+def test_share_class_tickers_use_the_sec_spelling():
+    from agent.inbox.sources.etf_holdings import canonical_ticker
+
+    known = {"BRK-B", "BF-B", "META", "AAPL"}
+    assert canonical_ticker("BRKB", known) == "BRK-B"  # N-PORT spelling
+    assert canonical_ticker("BRK.B", known) == "BRK-B"
+    assert canonical_ticker("BFB", known) == "BF-B"
+    assert canonical_ticker("META", known) == "META"  # known tickers never change
+    assert canonical_ticker("ZZZB", known) == "ZZZB"  # no SEC match: kept as filed
