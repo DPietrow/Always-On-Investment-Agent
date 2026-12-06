@@ -22,6 +22,7 @@ EXPECTED = {
     "core.estimates_snap": "ticker as_of metric period consensus n_analysts available_at",
     "core.securities": "ticker cik name available_at",
     "core.company_profile": "ticker sic sic_description sector_etf available_at",
+    "core.listings": "ticker first_date source available_at",
     "agent.packets": "packet_hash run_date as_of body created_at",
     "core.events": "event_id ticker event_type event_date known_at payload dedupe_key available_at",
     "core.broker_positions": "as_of account_alias ticker quantity cost_basis market_value "

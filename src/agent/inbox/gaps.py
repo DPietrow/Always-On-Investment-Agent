@@ -42,8 +42,17 @@ def price_gaps(
                 (t, start, end),
             )
         }
+        listed = conn.execute(
+            "SELECT first_date FROM core.listings WHERE ticker = %s", (t,)
+        ).fetchone()
         if not have:
-            out[t] = days  # nothing at all is a gap everywhere
+            if listed and listed[0] > end:
+                continue  # not trading yet during this window: nothing can be missing
+            # a known listing inside the window counts gaps from that date; otherwise all
+            start_from = listed[0] if listed else start
+            missing_all = [d for d in days if d >= start_from]
+            if missing_all:
+                out[t] = missing_all
             continue
         first = min(have)
         missing = [d for d in days if d >= first and d not in have]

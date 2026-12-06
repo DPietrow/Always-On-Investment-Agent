@@ -263,7 +263,7 @@ def _labels() -> list[CheckResult]:
 
 # ------------------------------------------------------------------------------- phase 2
 
-SIM_DB = PHASE1_DB  # the simulated reporting run uses the phase-1 backfill database
+SIM_DB = "agent_sim_test"  # copy of the phase-1 backfill DB used for the reporting sim
 
 
 def _sim_reports() -> CheckResult:

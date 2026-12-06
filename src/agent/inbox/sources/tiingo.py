@@ -15,12 +15,13 @@ from collections.abc import Iterator, Sequence
 import psycopg
 import structlog
 
-from agent.clock import Clock
+from agent.clock import Clock, at_et
 from agent.inbox.http import HttpClient, SourceError
 from agent.inbox.sources import Payload
 from agent.inbox.sources.timing import end_of_day, parse_date
 
 URL = "https://api.tiingo.com/tiingo/daily/{ticker}/prices"
+META_URL = "https://api.tiingo.com/tiingo/daily/{ticker}"
 REQUIRED_KEYS = {
     "date",
     "open",
@@ -86,6 +87,22 @@ class TiingoPrices:
                 raise
             rows = validate(rows, ticker)
             if not rows:
+                # No bars: record when the ticker started trading, so a gap check can tell
+                # "not listed yet" from "data missing".
+                meta = self.http.get_json(
+                    META_URL.format(ticker=ticker.replace(".", "-")),
+                    headers={"Authorization": f"Token {self.token}"},
+                )
+                first = (meta or {}).get("startDate") if isinstance(meta, dict) else None
+                if first:
+                    first_date = parse_date(first)
+                    yield Payload(
+                        self.name,
+                        f"{ticker}:listing",
+                        at_et(first_date, 0),
+                        {"ticker": ticker, "listing": {"first_date": first[:10]}},
+                        watermark=end.isoformat(),
+                    )
                 continue
             newest = max(parse_date(r["date"]) for r in rows)
             yield Payload(
@@ -98,6 +115,14 @@ class TiingoPrices:
 
     def normalize(self, conn: psycopg.Connection, raw_id: int, payload: Payload) -> None:
         ticker = payload.body["ticker"]
+        if "listing" in payload.body:
+            conn.execute(
+                "INSERT INTO core.listings (ticker, first_date, source, available_at)"
+                " VALUES (%s, %s, 'tiingo', %s) ON CONFLICT (ticker) DO UPDATE"
+                " SET first_date = EXCLUDED.first_date",
+                (ticker, parse_date(payload.body["listing"]["first_date"]), payload.available_at),
+            )
+            return
         rows = []
         for r in payload.body["rows"]:
             day = parse_date(r["date"])
