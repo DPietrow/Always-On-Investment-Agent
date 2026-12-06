@@ -149,6 +149,20 @@ class AnthropicLLM:
             resp = self._client.messages.create(**params)
         return _completion_from(resp, prompt.model)
 
+    def converse(self, prompt: Prompt, messages: list, tools: list, max_tokens: int = 4000):
+        """One tool-using turn. Returns the raw response (content blocks are passed back
+        unchanged on the next request, which keeps thinking blocks valid)."""
+        return self._client.beta.messages.create(
+            betas=[FALLBACK_BETA],
+            fallbacks="default",
+            model=prompt.model,
+            max_tokens=max_tokens,
+            system=prompt.text,
+            output_config={"effort": prompt.effort},
+            tools=tools,
+            messages=messages,
+        )
+
     def submit_batch(self, items: Sequence[tuple[str, Prompt, str, int]]) -> str:
         reqs = [{"custom_id": cid, "params": _params(p, u, mt)} for cid, p, u, mt in items]
         return self._client.messages.batches.create(requests=reqs).id
@@ -211,6 +225,21 @@ class LLMClient:
         self.usage["tokens"] += out.tokens_in + out.tokens_out
         self.usage["cost_usd"] += out.cost_usd
         return out
+
+    def converse(self, prompt: Prompt, messages: list, tools: list, max_tokens: int = 4000):
+        spent = self.month_spend + self.usage["cost_usd"]
+        if spent >= self.monthly_budget_usd and not self.essential:
+            raise BudgetExceeded(f"monthly LLM budget reached; {self.job_name} is not essential")
+        resp = self.backend.converse(prompt, messages, tools, max_tokens)
+        c = Completion(
+            "",
+            getattr(resp, "model", prompt.model) or prompt.model,
+            resp.usage.input_tokens,
+            resp.usage.output_tokens,
+        )
+        self.usage["tokens"] += c.tokens_in + c.tokens_out
+        self.usage["cost_usd"] += c.cost_usd
+        return resp
 
 
 def month_spend(conn, now: dt.datetime) -> float:

@@ -140,6 +140,39 @@ def test_backfill_replays_and_is_idempotent(conn):
 
 
 @pytest.mark.db
+def test_not_yet_listed_ticker_is_not_a_gap(conn):
+    conn.execute("TRUNCATE core.listings")
+    assert gaps.price_gaps(conn, ["NEWCO"], START, END) == {"NEWCO": cal.trading_days(START, END)}
+    conn.execute("INSERT INTO core.listings VALUES ('NEWCO', '2026-11-19', 'tiingo', now())")
+    assert gaps.price_gaps(conn, ["NEWCO"], START, END) == {}  # listed after the window
+    conn.execute("UPDATE core.listings SET first_date = '2026-03-25'")
+    assert gaps.price_gaps(conn, ["NEWCO"], START, END) == {
+        "NEWCO": [d for d in cal.trading_days(START, END) if d >= D(2026, 3, 25)]
+    }
+    conn.rollback()
+
+
+@pytest.mark.db
+def test_tiingo_records_listing_when_no_bars(conn):
+    from agent.inbox.sources import ingest
+    from agent.jobs import JobContext
+
+    conn.execute("TRUNCATE core.listings")
+    conn.commit()
+
+    def handler(request):
+        if request.url.path.endswith("/prices"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json={"ticker": "NEWCO", "startDate": "2026-11-19"})
+
+    clock = SimClock(at_et(END, 23))
+    http = HttpClient("tiingo-prices", transport=httpx.MockTransport(handler), clock=clock)
+    ingest(TiingoPrices(["NEWCO"], "k", http, START, END), JobContext(conn, clock, "simulated"))
+    assert conn.execute("SELECT first_date FROM core.listings").fetchone()[0] == D(2026, 11, 19)
+    assert gaps.price_gaps(conn, ["NEWCO"], START, END) == {}
+
+
+@pytest.mark.db
 def test_gap_check_finds_missing_day(conn):
     clock = SimClock(at_et(END, 23))
     from agent.inbox.sources import ingest

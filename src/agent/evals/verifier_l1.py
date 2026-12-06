@@ -87,7 +87,9 @@ def _packet_numbers(packet: Packet) -> list[float]:
 
 
 def _matches(value: float, allowed: list[float]) -> bool:
-    return any(abs(value - a) <= max(0.06, abs(a) * 0.01) for a in allowed)
+    # Magnitudes are compared: prose carries direction in words ("fell 1.79%" for -0.0179).
+    v = abs(value)
+    return any(abs(v - abs(a)) <= max(0.06, abs(a) * 0.01) for a in allowed)
 
 
 def _report_texts(report: Report) -> list[str]:
@@ -172,8 +174,15 @@ def check_constraints(report: Report, packet: Packet) -> Check:
 def check_format(report: Report, packet: Packet) -> Check:
     parts = render(report, packet)
     too_long = [len(p) for p in parts if len(p) > DISCORD_LIMIT]
-    ok = not too_long and len(parts) <= MAX_PARTS
-    return Check("format", ok, f"{len(parts)} parts, too long: {too_long}")
+    asked = (packet.body.get("memory") or {}).get("open_questions") or []
+    invented = len(report.open_questions) > len(asked)
+    ok = not too_long and len(parts) <= MAX_PARTS and not invented
+    return Check(
+        "format",
+        ok,
+        f"{len(parts)} parts, too long: {too_long}"
+        + ("; answers questions the owner did not ask" if invented else ""),
+    )
 
 
 CHECKS = (

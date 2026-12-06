@@ -22,6 +22,7 @@ CORE = [
     "core.estimates_snap",
     "core.securities",
     "core.company_profile",
+    "core.listings",
     "core.events",
     "core.broker_positions",
     "core.broker_txns",

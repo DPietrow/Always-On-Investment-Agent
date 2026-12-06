@@ -263,7 +263,7 @@ def _labels() -> list[CheckResult]:
 
 # ------------------------------------------------------------------------------- phase 2
 
-SIM_DB = PHASE1_DB  # the simulated reporting run uses the phase-1 backfill database
+SIM_DB = "agent_sim_test"  # copy of the phase-1 backfill DB used for the reporting sim
 
 
 def _sim_reports() -> CheckResult:
@@ -330,12 +330,51 @@ def _rubric_approved() -> CheckResult:
     return CheckResult("rubric v0 approved by owner (H13)", "PASS", v)
 
 
+# ------------------------------------------------------------------------------- phase 4
+
+
+def _conversation_live() -> CheckResult:
+    from agent.cli import _conversation_suite
+
+    code = _conversation_suite(None)
+    return CheckResult("30+ conversation scenarios (live)", "PASS" if code == 0 else "FAIL")
+
+
+def _bot_connect() -> CheckResult:
+    code, tail = _run(_uv("agent", "bot", "--once"), timeout=180)
+    ok = code == 0 and "bot connected" in tail
+    return CheckResult("bot connects to the test server", "PASS" if ok else "FAIL", tail)
+
+
 def _multi(fn: Callable[[], list[CheckResult]]) -> Callable[[], list[CheckResult]]:
     fn.multi = True  # type: ignore[attr-defined]
     return fn
 
 
 PHASE_CHECKS: dict[int, list[Callable[[], CheckResult]]] = {
+    4: [
+        _cmd_check("ruff check", _uv("ruff", "check", ".")),
+        _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),
+        _cmd_check(
+            "tool permission tests (every write refused)",
+            _uv(
+                "pytest",
+                "-q",
+                "tests/test_chat_tools.py",
+                "tests/test_chat_agent.py",
+                "tests/test_memory.py",
+                "tests/test_bot.py",
+                "tests/test_constraints_e2e.py",
+            ),
+        ),
+        _bot_connect,
+        _conversation_live,
+        _manual(
+            "live smoke test: owner runs the 10-item script in the test channels (H15)",
+            "owner step (P4.7)",
+        ),
+        _gitleaks_history,
+    ],
     2: [
         _cmd_check("ruff check", _uv("ruff", "check", ".")),
         _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),

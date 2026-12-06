@@ -196,14 +196,17 @@ def newsletters(conn, as_of: dt.datetime) -> list[dict]:
 
 def memory(conn) -> dict:
     rows = conn.execute(
-        "SELECT item_id, kind, content FROM agent.memory_items WHERE status = 'active'"
-        " ORDER BY item_id"
+        "SELECT item_id, kind, content, structured FROM agent.memory_items"
+        " WHERE status = 'active' ORDER BY item_id"
     ).fetchall()
     out: dict[str, list] = {
         "constraints": [],
         "preferences": [],
         "theses": [],
         "open_questions": [],
+        # P4.5: constraints with no machine-readable form can't be filters; the report lists
+        # them so the owner knows they are notes, not enforced rules.
+        "unenforced": [],
     }
     key = {
         "constraint": "constraints",
@@ -211,8 +214,10 @@ def memory(conn) -> dict:
         "thesis": "theses",
         "open_question": "open_questions",
     }
-    for i, k, c in rows:
+    for i, k, c, structured in rows:
         out[key[k]].append({"item_id": i, "content": c})
+        if k == "constraint" and not structured:
+            out["unenforced"].append({"item_id": i, "content": c})
     return out
 
 

@@ -27,6 +27,20 @@ def migrated_dsn(test_dsn: str) -> str:
     return test_dsn
 
 
+@pytest.fixture(scope="session")
+def reader_dsn(migrated_dsn: str) -> str:
+    """A genuine agent_reader login (never owner + SET ROLE, which a query could undo)."""
+    import os
+
+    from psycopg.conninfo import make_conninfo
+
+    if os.environ.get("AGENT_TEST_DSN"):  # CI: throwaway container, CI-only password
+        with psycopg.connect(migrated_dsn, autocommit=True) as c:
+            c.execute("ALTER ROLE agent_reader WITH PASSWORD 'ci-only-reader'")
+        return make_conninfo(migrated_dsn, user="agent_reader", password="ci-only-reader")
+    return make_conninfo(db.role_dsn("agent_reader", "test"), dbname=db.dbname_of(migrated_dsn))
+
+
 @pytest.fixture
 def conn(migrated_dsn: str):
     """A connection whose work is rolled back after the test."""

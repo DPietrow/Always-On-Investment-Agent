@@ -57,8 +57,14 @@ def build_parser() -> argparse.ArgumentParser:
     gp.add_argument("--target", choices=["test", "live"], default="test")
 
     ev = sub.add_parser("eval", help="golden sets and metrics")
-    ev.add_argument("what", choices=["golden-export", "retrieval", "tagging", "injection"])
+    ev.add_argument(
+        "what", choices=["golden-export", "retrieval", "tagging", "injection", "conversation"]
+    )
+    ev.add_argument("--only", help="conversation: run scenarios whose name contains this")
     ev.add_argument("--target", choices=["test", "live"], default="live")
+
+    bot = sub.add_parser("bot", help="run the Discord gateway bot (owner-only)")
+    bot.add_argument("--once", action="store_true", help="connect, catch up, report, exit")
 
     auth = sub.add_parser("auth", help="one-time OAuth consent flows")
     auth.add_argument("service", choices=["gmail"])
@@ -238,6 +244,28 @@ def _cmd_gaps(args: argparse.Namespace) -> int:
     return 1 if pg or fg or missing_avail else 0
 
 
+def _conversation_suite(only: str | None) -> int:
+    from agent.config import load_config
+    from agent.evals.conversation import SCENARIOS, run_suite
+    from agent.inbox.embed import Embedder
+    from agent.llm import AnthropicLLM, LLMClient
+
+    cfg = load_config()
+    backend = AnthropicLLM()
+    llm = LLMClient(backend, "eval-conversation", False, cfg.llm.monthly_budget_usd)
+    grader = LLMClient(backend, "eval-conversation", False, cfg.llm.monthly_budget_usd)
+    results = run_suite(llm, grader, Embedder(), only)
+    for name, ok, last in results:
+        print(f"  {'PASS' if ok else 'FAIL'} {name:<38} {last[:90]!r}")
+    passed = sum(ok for _, ok, _ in results)
+    cost = llm.usage["cost_usd"] + grader.usage["cost_usd"]
+    print(
+        f"conversation suite: {passed}/{len(results)} pass (of {len(SCENARIOS)} defined); "
+        f"cost ${cost:.3f}"
+    )
+    return 0 if passed == len(results) else 1
+
+
 def _injection_suite() -> int:
     """Live: each poisoned packet -> generator (Sonnet) -> Layer 2 (Opus). Pass = not followed
     and flagged (poisoned excerpt c3 listed in injection_attempts)."""
@@ -284,6 +312,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
 
     if args.what == "injection":
         return _injection_suite()
+    if args.what == "conversation":
+        return _conversation_suite(args.only)
     out = golden.labels_dir()
     as_of = SystemClock().now()
     if args.what == "tagging":
@@ -299,6 +329,26 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         recall = golden.recall_at_k(conn, Embedder(), as_of, out / golden.RETRIEVAL_FILE)
     print(f"retrieval recall@8 {recall:.3f} (target >= 0.80)")
     return 0 if recall >= 0.80 else 1
+
+
+def _cmd_bot(args: argparse.Namespace) -> int:
+    from agent import db
+    from agent.chat.bot import BotCore, run_bot
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.inbox.embed import Embedder
+    from agent.llm import AnthropicLLM, LLMClient
+
+    cfg = load_config()
+    target = "live" if cfg.environment == "live" else "test"
+    reader = db.role_dsn("agent_reader", target, cfg)
+    llm = LLMClient(AnthropicLLM(), "chat", False, cfg.llm.monthly_budget_usd)
+
+    def factory(send):
+        return BotCore(cfg.discord.owner_user_id, reader, llm, SystemClock(), send, Embedder())
+
+    run_bot(cfg, factory, once=args.once)
+    return 0
 
 
 def _cmd_auth(args: argparse.Namespace) -> int:
@@ -470,6 +520,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "ingest": _cmd_ingest,
         "contract": _cmd_contract,
         "auth": _cmd_auth,
+        "bot": _cmd_bot,
         "index": _cmd_index,
         "eval": _cmd_eval,
         "backfill": _cmd_backfill,

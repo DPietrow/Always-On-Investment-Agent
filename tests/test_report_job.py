@@ -99,7 +99,7 @@ def test_newsletter_present_posts_without_banner(conn):
     run = conn.execute(
         "SELECT prompt_version, model, packet_hash, cost_usd FROM agent.runs"
     ).fetchone()
-    assert run[0] == "v1" and run[1] == "claude-sonnet-5-5" and run[2] and float(run[3]) > 0
+    assert run[0] == "v3" and run[1] == "claude-sonnet-5-5" and run[2] and float(run[3]) > 0
     assert deps.outbox.threads[0][1].startswith(f"[SIM] Report {DAY} · run ")
     thread = conn.execute("SELECT thread_id, run_id FROM agent.messages").fetchone()
     assert (

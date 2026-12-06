@@ -1,0 +1,284 @@
+"""Discord bot (P4.1). ``BotCore`` holds all logic and is tested with fakes; ``run_bot`` is a
+thin discord.py gateway adapter.
+
+* Owner-only: every message or reaction from another user id is ignored (and not stored).
+* Every owner and bot message is stored in ``agent.messages``; a report thread maps to its run.
+* ✅ from the owner on a memory proposal confirms it; 👍/👎 on a report records a label.
+* Reconnect catch-up: owner messages after the last stored id are fetched and answered once.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import psycopg
+
+from agent.chat import memory
+from agent.chat.agent import Reply, respond
+from agent.chat.tools import ToolContext
+from agent.clock import Clock
+from agent.llm import LLMClient
+from agent.outbox import sanitize
+
+CONFIRM = "✅"
+THUMBS = {"👍": "up", "👎": "down"}
+
+
+@dataclass(frozen=True)
+class Incoming:
+    discord_id: str
+    channel_id: str
+    thread_id: str | None
+    author_id: str
+    content: str
+    created_at: dt.datetime
+
+
+@dataclass(frozen=True)
+class Reaction:
+    message_id: str
+    emoji: str
+    user_id: str
+
+
+Sender = Callable[[str, str], str]  # (channel_or_thread_id, text) -> sent message id
+
+
+class BotCore:
+    def __init__(
+        self,
+        owner_id: str,
+        reader_dsn: str,
+        llm: LLMClient,
+        clock: Clock,
+        send: Sender,
+        embedder=None,
+    ) -> None:
+        self.owner_id, self.reader_dsn, self.llm, self.clock = owner_id, reader_dsn, llm, clock
+        self.send, self.embedder = send, embedder
+
+    # -- storage ---------------------------------------------------------------------------
+
+    def _store(
+        self, conn, discord_id, channel_id, thread_id, run_id, author, body, at
+    ) -> int | None:
+        row = conn.execute(
+            "INSERT INTO agent.messages (discord_id, channel_id, thread_id, run_id, author, body,"
+            " sent_at) VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (discord_id) DO NOTHING"
+            " RETURNING msg_id",
+            (discord_id, channel_id, thread_id, run_id, author, body, at),
+        ).fetchone()
+        return row[0] if row else None
+
+    @staticmethod
+    def _thread_run(conn, thread_id: str | None) -> int | None:
+        if not thread_id:
+            return None
+        row = conn.execute(
+            "SELECT run_id FROM agent.messages WHERE thread_id = %s AND run_id"
+            " IS NOT NULL ORDER BY msg_id LIMIT 1",
+            (thread_id,),
+        ).fetchone()
+        return row[0] if row else None
+
+    # -- events ----------------------------------------------------------------------------
+
+    def on_message(self, m: Incoming) -> Reply | None:
+        if m.author_id != self.owner_id:
+            return None  # owner-only: ignore everyone else entirely
+        with psycopg.connect(self.reader_dsn) as conn:
+            run_id = self._thread_run(conn, m.thread_id)
+            msg_id = self._store(
+                conn,
+                m.discord_id,
+                m.channel_id,
+                m.thread_id,
+                run_id,
+                "owner",
+                m.content,
+                m.created_at,
+            )
+            conn.commit()
+            if msg_id is None:
+                return None  # already handled (e.g. seen again during catch-up)
+            where = m.thread_id or m.channel_id
+            history = [
+                (a, b)
+                for a, b in conn.execute(
+                    "SELECT author, body FROM agent.messages"
+                    " WHERE coalesce(thread_id, channel_id) = %s"
+                    " AND msg_id < %s ORDER BY msg_id DESC LIMIT 20",
+                    (where, msg_id),
+                ).fetchall()
+            ][::-1]
+            report = None
+            if run_id:
+                row = conn.execute(
+                    "SELECT report_text FROM agent.runs WHERE run_id = %s", (run_id,)
+                ).fetchone()
+                report = row[0] if row else None
+            ctx = ToolContext(self.reader_dsn, self.clock.now(), self.embedder)
+            reply = respond(
+                self.llm, ctx, conn, history, m.content, source_msg_id=msg_id, thread_report=report
+            )
+            self._say(conn, where, m.channel_id, m.thread_id, run_id, reply.text)
+            for item_id, content in reply.retirements:
+                self._say(
+                    conn,
+                    where,
+                    m.channel_id,
+                    m.thread_id,
+                    run_id,
+                    memory.retire_message(item_id, content),
+                )
+            for item_id, p in reply.proposals:
+                self._say(
+                    conn,
+                    where,
+                    m.channel_id,
+                    m.thread_id,
+                    run_id,
+                    memory.proposal_message(item_id, p),
+                )
+            conn.commit()
+        return reply
+
+    def _say(self, conn, where, channel_id, thread_id, run_id, text) -> None:
+        for chunk in _chunks(text or "(no answer)"):
+            sent = self.send(where, sanitize(chunk))
+            self._store(conn, sent, channel_id, thread_id, run_id, "agent", chunk, self.clock.now())
+
+    def on_reaction(self, r: Reaction) -> str | None:
+        if r.user_id != self.owner_id:
+            return None
+        with psycopg.connect(self.reader_dsn) as conn:
+            row = conn.execute(
+                "SELECT author, body, run_id FROM agent.messages WHERE discord_id = %s",
+                (r.message_id,),
+            ).fetchone()
+            if not row or row[0] != "agent":
+                return None
+            _, body, run_id = row
+            result = None
+            item = memory.item_from_message(body)
+            retire_id = memory.retire_from_message(body)
+            if r.emoji == CONFIRM and retire_id is not None:
+                result = "retired" if memory.retire(conn, retire_id, self.clock.now()) else None
+            elif r.emoji == CONFIRM and item is not None:
+                result = "confirmed" if memory.confirm(conn, item, self.clock.now()) else None
+            elif r.emoji in THUMBS and run_id is not None:
+                conn.execute(
+                    "INSERT INTO agent.human_labels (run_id, reaction, labeled_at)"
+                    " VALUES (%s, %s, %s)",
+                    (run_id, THUMBS[r.emoji], self.clock.now()),
+                )
+                result = f"label {THUMBS[r.emoji]}"
+            conn.commit()
+            return result
+
+    def last_seen(self, channel_or_thread: str) -> str | None:
+        with psycopg.connect(self.reader_dsn) as conn:
+            row = conn.execute(
+                "SELECT max(discord_id::numeric)::text FROM agent.messages"
+                " WHERE coalesce(thread_id, channel_id) = %s",
+                (channel_or_thread,),
+            ).fetchone()
+            return row[0]
+
+    def catch_up(self, missed: list[Incoming]) -> int:
+        """Handle owner messages missed while offline, oldest first; stored ones are skipped."""
+        handled = 0
+        for m in sorted(missed, key=lambda x: int(x.discord_id)):
+            if self.on_message(m) is not None:
+                handled += 1
+        return handled
+
+
+def _chunks(text: str, limit: int = 1900) -> list[str]:
+    from agent.generate.report import split_messages
+
+    return split_messages(text, limit)
+
+
+# ------------------------------------------------------------------- discord.py adapter
+
+
+def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) -> None:
+    """Gateway connection. ``once``: connect, report the guild, catch up, and exit."""
+    import asyncio
+
+    import discord
+
+    from agent.secrets import get_secret
+
+    intents = discord.Intents.default()
+    intents.message_content = True
+    client = discord.Client(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+    channels = cfg.active_channels
+    watched = {channels.daily_report, channels.chat, channels.proposals}
+    loop_ref: dict = {}
+
+    def send(where: str, text: str) -> str:
+        fut = asyncio.run_coroutine_threadsafe(_send(where, text), loop_ref["loop"])
+        return fut.result(timeout=60)
+
+    async def _send(where: str, text: str) -> str:
+        ch = client.get_channel(int(where)) or await client.fetch_channel(int(where))
+        msg = await ch.send(text, allowed_mentions=discord.AllowedMentions.none())
+        return str(msg.id)
+
+    core = core_factory(send)
+
+    def incoming(msg) -> Incoming | None:
+        parent = getattr(msg.channel, "parent_id", None)
+        channel_id = str(parent or msg.channel.id)
+        if channel_id not in watched:
+            return None
+        return Incoming(
+            str(msg.id),
+            channel_id,
+            str(msg.channel.id) if parent else None,
+            str(msg.author.id),
+            msg.content,
+            msg.created_at,
+        )
+
+    @client.event
+    async def on_ready():
+        loop_ref["loop"] = asyncio.get_running_loop()
+        guild = client.get_guild(int(cfg.discord.guild_id))
+        print(f"bot connected as {client.user} to {guild.name if guild else '?'}")
+        missed = []
+        for cid in watched:
+            ch = client.get_channel(int(cid))
+            after = core.last_seen(cid)
+            if ch is None:
+                continue
+            kwargs = {"after": discord.Object(int(after))} if after else {"limit": 20}
+            async for msg in ch.history(**kwargs):
+                inc = incoming(msg)
+                if inc and inc.author_id == core.owner_id:
+                    missed.append(inc)
+        n = await asyncio.to_thread(core.catch_up, missed)
+        print(f"catch-up: handled {n} missed owner message(s)")
+        if once:
+            await client.close()
+
+    @client.event
+    async def on_message(msg):
+        if msg.author.id == client.user.id:
+            return
+        inc = incoming(msg)
+        if inc:
+            await asyncio.to_thread(core.on_message, inc)
+
+    @client.event
+    async def on_raw_reaction_add(payload):
+        await asyncio.to_thread(
+            core.on_reaction,
+            Reaction(str(payload.message_id), str(payload.emoji), str(payload.user_id)),
+        )
+
+    client.run(get_secret("discord"), log_handler=None)

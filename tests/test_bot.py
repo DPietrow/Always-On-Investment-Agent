@@ -1,0 +1,186 @@
+"""P4.1: BotCore with fakes: owner-only, storage, thread->run mapping, reactions, catch-up."""
+
+import datetime as dt
+from types import SimpleNamespace as NS
+
+import psycopg
+import pytest
+
+from agent.chat.bot import BotCore, Incoming, Reaction
+from agent.clock import SimClock, at_et
+from agent.llm import LLMClient
+
+pytestmark = pytest.mark.db
+OWNER, STRANGER = "100000000000000002", "100000000000000099"
+CHAT, THREAD = "100000000000000022", "100000000000000555"
+T = at_et(dt.date(2026, 3, 13), 10)
+USAGE = NS(input_tokens=500, output_tokens=50)
+
+
+def text(t):
+    return NS(
+        stop_reason="end_turn",
+        content=[NS(type="text", text=t)],
+        usage=USAGE,
+        model="claude-sonnet-5-5",
+    )
+
+
+def propose():
+    return NS(
+        stop_reason="tool_use",
+        usage=USAGE,
+        model="claude-sonnet-5-5",
+        content=[
+            NS(
+                type="tool_use",
+                id="t1",
+                name="propose_memory",
+                input={
+                    "kind": "constraint",
+                    "content": "No defense stocks",
+                    "structured": {"type": "exclude_sector", "value": "defense"},
+                },
+            )
+        ],
+    )
+
+
+class Model:
+    def __init__(self, *turns):
+        self.turns, self.calls = list(turns), 0
+
+    def converse(self, prompt, messages, tools, max_tokens=4000):
+        self.calls += 1
+        self.last = messages
+        return self.turns.pop(0)
+
+
+class Sent:
+    def __init__(self):
+        self.items, self.n = [], 9000
+
+    def __call__(self, where, text):
+        self.n += 1
+        self.items.append((where, text))
+        return str(self.n)
+
+
+@pytest.fixture
+def setup(migrated_dsn, reader_dsn):
+    with psycopg.connect(migrated_dsn) as c:
+        c.execute("TRUNCATE agent.messages, agent.memory_items, agent.runs CASCADE")
+        run_id = c.execute(
+            "INSERT INTO agent.runs (job_name, run_date, mode, report_text,"
+            " created_at) VALUES ('report', '2026-03-13', 'simulated',"
+            " 'REPORT BODY', %s) RETURNING run_id",
+            (T,),
+        ).fetchone()[0]
+        c.execute(
+            "INSERT INTO agent.messages (discord_id, channel_id, thread_id, run_id, author,"
+            " body, sent_at) VALUES ('8000', %s, %s, %s, 'agent', 'report', %s)",
+            ("100000000000000021", THREAD, run_id, T),
+        )
+        c.commit()
+    return reader_dsn, run_id, migrated_dsn
+
+
+def core(reader_dsn, model, sent):
+    return BotCore(OWNER, reader_dsn, LLMClient(model, "chat", True, 45.0), SimClock(T), sent)
+
+
+def msg(i, author=OWNER, content="hello", thread=None):
+    return Incoming(str(i), CHAT, thread, author, content, T)
+
+
+def test_strangers_are_ignored_and_not_stored(setup):
+    reader, _, owner = setup
+    model, sent = Model(), Sent()
+    assert core(reader, model, sent).on_message(msg(1, STRANGER, "buy everything")) is None
+    assert model.calls == 0 and sent.items == []
+    with psycopg.connect(owner) as c:
+        assert (
+            c.execute("SELECT count(*) FROM agent.messages WHERE author='owner'").fetchone()[0] == 0
+        )
+
+
+def test_owner_message_answered_and_stored(setup):
+    reader, _, owner = setup
+    sent = Sent()
+    core(reader, Model(text("Hi there")), sent).on_message(msg(2))
+    assert sent.items == [(CHAT, "Hi there")]
+    with psycopg.connect(owner) as c:
+        rows = c.execute(
+            "SELECT author, body FROM agent.messages WHERE channel_id=%s ORDER BY msg_id", (CHAT,)
+        ).fetchall()
+    assert rows == [("owner", "hello"), ("agent", "Hi there")]
+
+
+def test_thread_maps_to_run_and_report_is_context(setup):
+    reader, run_id, owner = setup
+    model = Model(text("About that report..."))
+    core(reader, model, Sent()).on_message(msg(3, content="Why this pick?", thread=THREAD))
+    assert "REPORT BODY" in model.last[-1]["content"]
+    with psycopg.connect(owner) as c:
+        assert (
+            c.execute("SELECT run_id FROM agent.messages WHERE discord_id='3'").fetchone()[0]
+            == run_id
+        )
+
+
+def test_proposal_then_owner_check_confirms(setup):
+    reader, _, owner = setup
+    sent = Sent()
+    bot = core(reader, Model(propose(), text("Noted.")), sent)
+    bot.on_message(msg(4, content="Exclude defense stocks"))
+    proposal_msg_id = str(sent.n)
+    assert "React ✅" in sent.items[-1][1]
+    assert bot.on_reaction(Reaction(proposal_msg_id, "✅", STRANGER)) is None
+    assert bot.on_reaction(Reaction(proposal_msg_id, "✅", OWNER)) == "confirmed"
+    with psycopg.connect(owner) as c:
+        assert c.execute("SELECT status FROM agent.memory_items").fetchone()[0] == "active"
+
+
+def test_retirement_needs_owner_check(setup):
+    reader, _, owner = setup
+    sent = Sent()
+    bot = core(reader, Model(propose(), text("Noted.")), sent)
+    bot.on_message(msg(20, content="Exclude defense stocks"))
+    bot.on_reaction(Reaction(str(sent.n), "✅", OWNER))
+    with psycopg.connect(owner) as c:
+        item = c.execute("SELECT item_id FROM agent.memory_items").fetchone()[0]
+    retire_turn = NS(
+        stop_reason="tool_use",
+        usage=USAGE,
+        model="claude-sonnet-5-5",
+        content=[NS(type="tool_use", id="t2", name="propose_retirement", input={"item_id": item})],
+    )
+    bot.llm.backend.turns += [retire_turn, text("Asked you to confirm.")]
+    bot.on_message(msg(21, content="Drop my defense rule"))
+    assert "[retire #" in sent.items[-1][1]
+    with psycopg.connect(owner) as c:
+        assert c.execute("SELECT status FROM agent.memory_items").fetchone()[0] == "active"
+    assert bot.on_reaction(Reaction(str(sent.n), "✅", OWNER)) == "retired"
+    with psycopg.connect(owner) as c:
+        assert c.execute("SELECT status FROM agent.memory_items").fetchone()[0] == "retired"
+
+
+def test_thumbs_on_report_records_label(setup):
+    reader, run_id, owner = setup
+    bot = core(reader, Model(), Sent())
+    assert bot.on_reaction(Reaction("8000", "👍", OWNER)) == "label up"
+    with psycopg.connect(owner) as c:
+        assert c.execute("SELECT run_id, reaction FROM agent.human_labels").fetchone() == (
+            run_id,
+            "up",
+        )
+
+
+def test_catch_up_handles_missed_once(setup):
+    reader, _, _ = setup
+    sent = Sent()
+    bot = core(reader, Model(text("a"), text("b")), sent)
+    missed = [msg(11, content="second"), msg(10, content="first")]
+    assert bot.catch_up(missed) == 2
+    assert bot.catch_up(missed) == 0  # already stored: not answered twice
+    assert bot.last_seen(CHAT) == str(sent.n)
