@@ -21,6 +21,7 @@ CORE = [
     "core.insider_txns",
     "core.estimates_snap",
     "core.securities",
+    "core.company_profile",
     "core.events",
     "core.broker_positions",
     "core.broker_txns",
@@ -42,6 +43,7 @@ AGENT = [
     "agent.job_runs",
     "agent.schedule_slots",
     "agent.away_periods",
+    "agent.packets",
 ]
 ALL_TABLES = ["raw.documents", *CORE, *TEXT, *AGENT]
 
@@ -78,6 +80,7 @@ EXPECTED: dict[str, dict[str, set[str]]] = {
         "agent.human_labels": RI,
         "agent.memory_items": RI,
         "agent.away_periods": RI,
+        "agent.packets": RI,
         **JOB_LOG,
     },
     "evaluator": {

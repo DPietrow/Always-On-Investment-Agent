@@ -49,3 +49,21 @@ universe:
   # FRED series: 10Y-2Y spread, CPI, fed funds, initial claims, retail sales, HY spread.
   fred_series: [T10Y2Y, CPIAUCSL, FEDFUNDS, ICSA, RSAFS, BAMLH0A0HYM2]
   history_start: 2023-01-01        # earliest date for backfills
+
+# Investment policy (project plan Section 1). Owner decisions: change only with owner approval.
+policy:
+  beta_cap: 1.4                    # hard cap: beta vs SPY, 2-year weekly
+  beta_preferred: [0.8, 1.25]      # scored higher
+  vol_cap: 0.45                    # hard cap: annualised volatility, 1-year daily
+  vol_preferred_max: 0.35
+  portfolio_beta_cap: 1.15         # taxable portfolio weighted beta after the pick
+  single_stock_cap: 0.10           # of the taxable account
+  tech_sector_cap: 0.40
+  sub_industry_cap: 0.20
+  min_position_usd: 500
+  fallback_contribution_usd: 2500  # used only if the broker sync is unavailable
+  picks_per_period: [1, 3]
+
+llm:
+  monthly_budget_usd: 45           # hard stop for non-essential jobs when reached
+  essential_jobs: [report]

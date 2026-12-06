@@ -17,7 +17,7 @@ import structlog
 from psycopg.types.json import Jsonb
 
 from agent.clock import ET as EASTERN
-from agent.clock import Clock
+from agent.clock import Clock, at_et
 from agent.inbox.http import HttpClient, SourceError
 from agent.inbox.sources import Payload
 from agent.inbox.sources.timing import end_of_day, parse_date
@@ -154,6 +154,20 @@ class EdgarFilings:
             recent = (subs.get("filings") or {}).get("recent") if isinstance(subs, dict) else None
             if not recent or "accessionNumber" not in recent:
                 raise SourceError(f"edgar: submissions for {t} have unexpected shape")
+            if subs.get("sic"):
+                # Static reference data: treated as known from the start of the window.
+                yield Payload(
+                    self.name,
+                    f"profile:{t}",
+                    at_et(self.start, 0),
+                    {
+                        "kind": "profile",
+                        "ticker": t,
+                        "sic": int(subs["sic"]),
+                        "sic_description": subs.get("sicDescription"),
+                    },
+                    watermark=end.isoformat(),
+                )
             accepted: dict[str, dt.datetime] = {}
             for i, acc in enumerate(recent["accessionNumber"]):
                 form = recent["form"][i]
@@ -246,6 +260,24 @@ class EdgarFilings:
         kind = payload.body["kind"]
         if kind == "facts":
             self._norm_facts(conn, raw_id, payload)
+            return
+        if kind == "profile":
+            from agent.inbox.sectors import sector_etf
+
+            b = payload.body
+            conn.execute(
+                "INSERT INTO core.company_profile (ticker, sic, sic_description, sector_etf,"
+                " available_at) VALUES (%s, %s, %s, %s, %s) ON CONFLICT (ticker) DO UPDATE"
+                " SET sic = EXCLUDED.sic, sic_description = EXCLUDED.sic_description,"
+                " sector_etf = EXCLUDED.sector_etf",
+                (
+                    b["ticker"],
+                    b["sic"],
+                    b["sic_description"],
+                    sector_etf(b["sic"]),
+                    payload.available_at,
+                ),
+            )
             return
         f = payload.body["filing"]
         when = payload.available_at
