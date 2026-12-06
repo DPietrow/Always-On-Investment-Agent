@@ -23,6 +23,7 @@ OWNER_SECRETS: dict[str, str] = {
     "fred": "H5  FRED API key",
     "finnhub": "H5  Finnhub API key",
     "roic": "H5  roic.ai API key",
+    "tiingo": "H5  Tiingo API token (daily prices; replaces Finnhub candles)",
     "discord": "H7  Discord bot token",
     "snaptrade-client-id": "H8  SnapTrade client ID",
     "snaptrade-consumer-key": "H8  SnapTrade consumer key",
