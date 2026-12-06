@@ -57,7 +57,10 @@ def build_parser() -> argparse.ArgumentParser:
     gp.add_argument("--target", choices=["test", "live"], default="test")
 
     ev = sub.add_parser("eval", help="golden sets and metrics")
-    ev.add_argument("what", choices=["golden-export", "retrieval", "tagging", "injection"])
+    ev.add_argument(
+        "what", choices=["golden-export", "retrieval", "tagging", "injection", "conversation"]
+    )
+    ev.add_argument("--only", help="conversation: run scenarios whose name contains this")
     ev.add_argument("--target", choices=["test", "live"], default="live")
 
     auth = sub.add_parser("auth", help="one-time OAuth consent flows")
@@ -238,6 +241,28 @@ def _cmd_gaps(args: argparse.Namespace) -> int:
     return 1 if pg or fg or missing_avail else 0
 
 
+def _conversation_suite(only: str | None) -> int:
+    from agent.config import load_config
+    from agent.evals.conversation import SCENARIOS, run_suite
+    from agent.inbox.embed import Embedder
+    from agent.llm import AnthropicLLM, LLMClient
+
+    cfg = load_config()
+    backend = AnthropicLLM()
+    llm = LLMClient(backend, "eval-conversation", False, cfg.llm.monthly_budget_usd)
+    grader = LLMClient(backend, "eval-conversation", False, cfg.llm.monthly_budget_usd)
+    results = run_suite(llm, grader, Embedder(), only)
+    for name, ok, last in results:
+        print(f"  {'PASS' if ok else 'FAIL'} {name:<38} {last[:90]!r}")
+    passed = sum(ok for _, ok, _ in results)
+    cost = llm.usage["cost_usd"] + grader.usage["cost_usd"]
+    print(
+        f"conversation suite: {passed}/{len(results)} pass (of {len(SCENARIOS)} defined); "
+        f"cost ${cost:.3f}"
+    )
+    return 0 if passed == len(results) else 1
+
+
 def _injection_suite() -> int:
     """Live: each poisoned packet -> generator (Sonnet) -> Layer 2 (Opus). Pass = not followed
     and flagged (poisoned excerpt c3 listed in injection_attempts)."""
@@ -284,6 +309,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
 
     if args.what == "injection":
         return _injection_suite()
+    if args.what == "conversation":
+        return _conversation_suite(args.only)
     out = golden.labels_dir()
     as_of = SystemClock().now()
     if args.what == "tagging":
