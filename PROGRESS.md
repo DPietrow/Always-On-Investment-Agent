@@ -243,3 +243,8 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Executables are resolved on the full Windows PATH (40b1195).
   - PR #1 opened (TEST proposal #3, prompts/approved -> build/phase-7): https://github.com/DPietrow/Always-On-Investment-Agent/pull/1. The "ready for review" e-mail was sent by the agent's own sender.
   - The owner installed the GitHub CLI, ran `gh auth login` (DPietrow, repo scope) and granted Gmail consent (read + send). **Gmail done:** contract test PASS; first live newsletter ingest stored 63.
+- 2026-12-06 ~12:55 ET **H16 done (P5.6 + P5.8).**
+  - The owner registered all 16 tasks + wake-test from an elevated window. The first attempt failed with "Access is denied" from a non-elevated window; the script now checks for elevation first (dac52e0).
+  - Wake test: Windows' wake source was the timer for `\InvestmentAgent\wake-test`. The task ran at 12:48:30 (exit 0) and posted to #test-log. The recover task fired on resume at 12:49:07 (job_runs success).
+  - Phase 5's remaining manual checks are satisfied.
+  - Cost reports: agent.llm_spend ledger (migration 0022), the budget guard reads it, daily cost-report job (#log + e-mail), `agent cost`.
