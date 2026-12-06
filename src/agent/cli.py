@@ -28,6 +28,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("setup", help="idempotent machine setup (folders, config, DBs, roles, model)")
 
+    ing = sub.add_parser("ingest", help="fetch one source now (live clock)")
+    ing.add_argument("source")
+    ing.add_argument("--target", choices=["test", "live"], default="test")
+    ing.add_argument("--from", dest="start", type=_date)
+    ing.add_argument("--to", dest="end", type=_date)
+
+    con = sub.add_parser("contract", help="live contract test: one real call, schema checked")
+    con.add_argument("source", help="source name, or 'all'")
+
     ver = sub.add_parser("verify", help="run a phase exit suite")
     ver_sub = ver.add_subparsers(dest="verify_command", metavar="<what>", required=True)
     ver_phase = ver_sub.add_parser("phase", help="phase exit checks (BUILD_PLAN Part D)")
@@ -66,6 +75,49 @@ def _cmd_setup(args: argparse.Namespace) -> int:
     else:
         print("setup: no changes (everything already in place)")
     return 0
+
+
+def _cmd_ingest(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.inbox.sources import IngestStats, ingest
+    from agent.inbox.sources.registry import build
+    from agent.jobs import JobContext
+
+    cfg = load_config()
+    clock = SystemClock()
+    source = build(args.source, cfg, clock, args.start, args.end)
+    stats = IngestStats()
+    with psycopg.connect(db.owner_dsn(args.target, cfg)) as conn:
+        result = ingest(source, JobContext(conn, clock, "live"), stats)
+    print(
+        f"{args.source}: {result.status} fetched={stats.fetched} stored={stats.stored} "
+        f"duplicates={stats.duplicates}" + (f" error={result.error}" if result.error else "")
+    )
+    skipped = getattr(source, "skipped", None)
+    if skipped:
+        print(f"  skipped (unknown to source): {len(skipped)}")
+    return 0 if result.status == "success" else 1
+
+
+def _cmd_contract(args: argparse.Namespace) -> int:
+    from agent.config import load_config
+    from agent.inbox import contracts
+
+    cfg = load_config()
+    contracts._load_all()
+    names = sorted(contracts.CONTRACTS) if args.source == "all" else [args.source]
+    failed = 0
+    for name in names:
+        try:
+            print(f"[PASS] {name}: {contracts.run(name, cfg)}")
+        except Exception as e:
+            failed += 1
+            print(f"[FAIL] {name}: {type(e).__name__}: {e}")
+    return 1 if failed else 0
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
@@ -152,6 +204,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "sim": _cmd_sim,
         "setup": _cmd_setup,
         "verify": _cmd_verify,
+        "ingest": _cmd_ingest,
+        "contract": _cmd_contract,
     }
     return handlers[args.command](args)
 

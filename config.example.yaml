@@ -39,3 +39,13 @@ broker:
 backup:
   local_dir: '%USERPROFILE%\.investment-agent\backups'   # nightly pg_dump, 14-day retention
   offsite_dir: 'D:\Example Cloud Folder\Backups'         # weekly encrypted copy
+
+universe:
+  # Benchmarks: SPY for every pick, QQQ/XLK for tech exposure, sector SPDRs + SMH.
+  benchmarks: [SPY, QQQ, XLK, SMH, XLB, XLC, XLE, XLF, XLI, XLP, XLRE, XLU, XLV, XLY]
+  # Watchlist seed: taxable-account holdings plus tickers added in #chat (the broker sync
+  # adds holdings automatically from Phase 6). Example tickers only.
+  watchlist: [AAPL, MSFT, NVDA]
+  # FRED series: 10Y-2Y spread, CPI, fed funds, initial claims, retail sales, HY spread.
+  fred_series: [T10Y2Y, CPIAUCSL, FEDFUNDS, ICSA, RSAFS, BAMLH0A0HYM2]
+  history_start: 2023-01-01        # earliest date for backfills

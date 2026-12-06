@@ -91,6 +91,12 @@ def store_raw(conn: psycopg.Connection, payload: Payload, fetched_at: dt.datetim
     return row[0] if row else None
 
 
+def raw_id_for_hash(conn: psycopg.Connection, content_hash: str) -> int:
+    return conn.execute(
+        "SELECT raw_id FROM raw.documents WHERE content_hash = %s", (content_hash,)
+    ).fetchone()[0]
+
+
 def last_watermark(conn: psycopg.Connection, job_name: str) -> str | None:
     row = conn.execute(
         """
@@ -116,12 +122,17 @@ def ingest_handler(
         conn = ctx.conn
         since = last_watermark(conn, job_name(source))
         newest = since
+        if hasattr(source, "bind"):
+            source.bind(conn)  # lets a source read existing state (e.g. last stored date)
         with conn.transaction():
             for payload in source.fetch(since, ctx.clock):
                 stats.fetched += 1
                 raw_id = store_raw(conn, payload, ctx.clock.now())
                 if raw_id is None:
                     stats.duplicates += 1
+                    if hasattr(source, "relink"):
+                        existing = raw_id_for_hash(conn, payload.content_hash)
+                        source.relink(conn, existing, payload)
                 else:
                     stats.stored += 1
                     source.normalize(conn, raw_id, payload)

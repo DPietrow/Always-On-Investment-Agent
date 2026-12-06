@@ -7,11 +7,12 @@ a default. Secrets never live in the YAML; they come from Credential Manager via
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 import re
 from functools import cached_property
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -80,6 +81,21 @@ class BackupConfig(_Strict):
     offsite_dir: str
 
 
+TICKER = r"^[A-Z][A-Z0-9.\-]{0,9}$"
+
+
+class UniverseConfig(_Strict):
+    benchmarks: list[Annotated[str, Field(pattern=TICKER)]]
+    watchlist: list[Annotated[str, Field(pattern=TICKER)]]
+    fred_series: list[Annotated[str, Field(pattern=r"^[A-Z0-9_]+$")]]
+    history_start: dt.date
+
+    @property
+    def tickers(self) -> list[str]:
+        """Benchmarks + watchlist, de-duplicated, order preserved."""
+        return list(dict.fromkeys([*self.benchmarks, *self.watchlist]))
+
+
 class AppConfig(_Strict):
     environment: Literal["test", "live"]
     timezone: Literal["America/New_York"]
@@ -88,6 +104,7 @@ class AppConfig(_Strict):
     discord: DiscordConfig
     broker: BrokerConfig
     backup: BackupConfig
+    universe: UniverseConfig
 
     @field_validator("database")
     @classmethod
