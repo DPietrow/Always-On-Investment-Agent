@@ -32,7 +32,7 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 
 ## Assumptions
 - `docs/investment-agent-project-plan.md` renamed to `docs/PROJECT_PLAN.md` (BUILD_PLAN references that path) rather than copied, to keep a single source of truth.
-- Gate-free Phase 0 tasks (P0.1â€“P0.4, P0.8) proceed while H2/H3 are pending (owner-approved plan, 2026-12-05).
+- Gate-free Phase 0 tasks (P0.1-P0.4, P0.8) proceed while H2/H3 are pending (owner-approved plan, 2026-12-05).
 
 ## Live LLM spend
 | Phase | Spend (USD) |
