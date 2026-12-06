@@ -79,6 +79,8 @@ locally needs no servers and no cloud database.
 | Optional: Tiingo Power (no hourly request limit) | $30 |
 | Optional: roic.ai Individual (higher rate limit, more history; billed annually) | $24 |
 | Electricity: a desktop left on at ~60 W is about 43 kWh, roughly $7 at $0.17/kWh; much less if it sleeps between scheduled jobs | ~$1–8 |
+| **Estimated total (free data tiers)** | **about $6–18** |
+| **Estimated total (with both optional paid tiers)** | **about $60–72** |
 
 `config.yaml` sets a hard monthly AI budget (`llm.monthly_budget_usd`, default $45). Past it,
 everything except the daily report stops. `uv run agent cost` shows spending at any time.
