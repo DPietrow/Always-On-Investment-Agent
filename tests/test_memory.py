@@ -113,9 +113,12 @@ def test_lifecycle_propose_confirm_supersede_retire(owner, reader_dsn):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             r.execute("UPDATE agent.memory_items SET status = 'active'")
         r.rollback()
-    rows = dict(
-        owner.execute("SELECT item_id, (status, supersedes) FROM agent.memory_items").fetchall()
-    )
+    rows = {
+        i: (s, sup)
+        for i, s, sup in owner.execute(
+            "SELECT item_id, status, supersedes FROM agent.memory_items"
+        ).fetchall()
+    }
     assert rows[first] == ("retired", None) and rows[second] == ("active", first)
     with psycopg.connect(reader_dsn) as r:
         assert memory.retire(r, second, T + dt.timedelta(hours=1))
