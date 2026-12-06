@@ -69,6 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
             "judge",
             "replay",
             "gate-e2e",
+            "h14",
         ],
     )
     ev.add_argument("--only", help="conversation: run scenarios whose name contains this")
@@ -78,6 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--dimension", default="numbers", help="replay: target dimension")
     ev.add_argument("--n", type=int, default=30, help="replay: stored runs to replay")
     ev.add_argument("--rebaseline", action="store_true", help="replay: regenerate the baseline")
+    ev.add_argument("--step", choices=["post", "l2", "score"], help="h14: which step to run")
     ev.add_argument("--target", choices=["test", "live"], default="live")
 
     bk = sub.add_parser("backup", help="nightly dump, offsite copy, restore drill (P5.4)")
@@ -353,6 +355,67 @@ def _replay_cmd(args: argparse.Namespace) -> int:
 TEST_TAG = "[TEST: replay baseline = seeded runs with invented numbers] "
 
 
+def _h14(step: str) -> int:
+    """H14: 20 simulated reports -> owner 👍/👎 in the test #daily-report vs Layer 2."""
+    import urllib.parse
+
+    import httpx
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.evals import h14
+    from agent.llm import AnthropicLLM, LLMClient
+    from agent.outbox import discord_outbox
+    from agent.secrets import get_secret
+
+    cfg = load_config()
+    if cfg.environment != "test":
+        print("refusing: H14 posts simulated reports only while environment is 'test'")
+        return 2
+    clock = SystemClock()
+    dsn = make_conninfo(db.owner_dsn("test", cfg), dbname=h14.DB)
+    with psycopg.connect(dsn) as conn:
+        if step == "post":
+            n = h14.post(conn, discord_outbox(cfg), cfg.active_channels.daily_report, clock.now())
+            print(f"posted {n} H14 report(s) to the test #daily-report")
+            return 0
+        if step == "l2":
+            llm = LLMClient(AnthropicLLM(), "eval-h14-l2", False, cfg.llm.monthly_budget_usd)
+            n = h14.score_l2(conn, h14.batch_generate(llm, clock), clock.now())
+            print(f"Layer 2 scored {n} report(s); cost ${llm.usage['cost_usd']:.3f}")
+            return 0
+        api = "https://discord.com/api/v10"
+        headers = {
+            "Authorization": f"Bot {get_secret('discord')}",
+            "User-Agent": "DiscordBot (https://github.com/local/agent, 0.1)",
+        }
+        ch = cfg.active_channels.daily_report
+
+        def reactions(mid: str) -> dict[str, list[str]]:
+            out = {}
+            with httpx.Client(timeout=20) as c:
+                for emoji in ("👍", "👎"):
+                    r = c.get(
+                        f"{api}/channels/{ch}/messages/{mid}/reactions/{urllib.parse.quote(emoji)}",
+                        headers=headers,
+                    )
+                    out[emoji] = [u["id"] for u in r.json()] if r.status_code == 200 else []
+            return out
+
+        labelled = h14.collect_labels(conn, reactions, cfg.discord.owner_user_id, clock.now())
+        cal = h14.agreement(conn, clock.now())
+    ok = cal.n >= h14.N and (cal.agreement or 0) >= h14.TARGET
+    print(f"labels read: {labelled}; " + h14.summary_json(cal))
+    print(
+        f"H14: {'PASS' if ok else 'not yet'} (target >= {h14.TARGET:.0%} on {h14.N} labelled "
+        "reports)"
+    )
+    return 0 if ok else 1
+
+
 def _gate_e2e() -> int:
     """P7.4 end to end (H17): seeded judge proposal -> replay (Batch API, sim packets) ->
     #proposals in the test channels. The owner reacts ✅ there while `agent bot` runs."""
@@ -520,6 +583,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         return _replay_cmd(args)
     if args.what == "gate-e2e":
         return _gate_e2e()
+    if args.what == "h14":
+        return _h14(args.step or "score")
     out = golden.labels_dir()
     as_of = SystemClock().now()
     if args.what == "tagging":
