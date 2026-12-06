@@ -135,3 +135,51 @@ def test_owner_check_commits_on_branch_never_main(migrated_dsn, reader_dsn, repo
         )
     with psycopg.connect(reader_dsn) as r, pytest.raises(psycopg.errors.InsufficientPrivilege):
         r.execute("SELECT * FROM agent.change_proposals")  # the bot can't read or edit directly
+
+
+@pytest.mark.db
+def test_stale_proposal_is_superseded_not_approved(migrated_dsn, reader_dsn, repo, tmp_path):
+    with psycopg.connect(migrated_dsn) as c:
+        c.execute("TRUNCATE agent.change_proposals, agent.messages CASCADE")
+        pid = c.execute(
+            "INSERT INTO agent.change_proposals (diagnosis, diff, replay_results, status,"
+            " created_at) VALUES ('d', '-a', %s, 'proposed', %s) RETURNING proposal_id",
+            (
+                Jsonb(
+                    {
+                        "new_text": NEW,
+                        "new_version": "v5",
+                        "base_sha256": hashlib.sha256(b"an older prompt").hexdigest(),
+                    }
+                ),
+                NOW,
+            ),
+        ).fetchone()[0]
+        gate.record_verdict(c, pid, PASS, NOW)
+        c.execute(
+            "INSERT INTO agent.messages (discord_id, channel_id, author, body, sent_at)"
+            " VALUES ('9301', '100000000000000023', 'agent', %s, %s)",
+            (f"[proposal #{pid}]", NOW),
+        )
+        c.commit()
+    sent = []
+    bot = BotCore(
+        OWNER,
+        reader_dsn,
+        LLMClient(None, "chat", True, 45.0),
+        SimClock(NOW),
+        lambda where, text: sent.append(text) or "9302",
+        None,
+        gate_repo=repo,
+        gate_worktree=tmp_path / "wt",
+    )
+    assert bot.on_reaction(Reaction("9301", "✅", OWNER)) == "not approved"
+    assert "out of date" in sent[-1]
+    with psycopg.connect(migrated_dsn) as c:
+        assert (
+            c.execute(
+                "SELECT status FROM agent.change_proposals WHERE proposal_id = %s", (pid,)
+            ).fetchone()[0]
+            == "superseded"
+        )
+    assert not (tmp_path / "wt").exists()  # nothing committed

@@ -164,6 +164,31 @@ def commit_approved(
     return Applied(_git(worktree, "rev-parse", "--short", "HEAD"), worktree)
 
 
+def current_prompt_sha(repo: Path, worktree: Path, base_branch: str = "HEAD") -> str:
+    """sha256 of the generator prompt an approval would replace: the prompts/approved worktree
+    if it exists, else the base branch's committed file."""
+    target = worktree / TARGET
+    if (worktree / ".git").exists() and target.exists():
+        data = target.read_bytes()
+    elif _git(repo, "branch", "--list", BRANCH):
+        data = _git_bytes(repo, "show", f"{BRANCH}:{TARGET}")
+    else:
+        data = _git_bytes(repo, "show", f"{base_branch}:{TARGET}")
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+
+
+def _git_bytes(repo: Path, *args: str) -> bytes:
+    res = subprocess.run(  # noqa: S603 - fixed argument lists, no shell
+        ["git", *args],  # noqa: S607 - git from PATH
+        cwd=repo,
+        capture_output=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise GateError(f"git {args[0]} failed")
+    return res.stdout
+
+
 def approve(
     reader: psycopg.Connection,
     pid: int,
@@ -172,7 +197,17 @@ def approve(
     worktree: Path,
     base_branch: str = "HEAD",
 ) -> str:
-    """Bot side of ✅: approve (only if it passed the replay) and commit. Returns the reply."""
+    """Bot side of ✅: approve (only if it passed the replay and still applies to the current
+    prompt) and commit. Returns the reply."""
+    base = reader.execute("SELECT agent.open_proposal_base(%s)", (pid,)).fetchone()[0]
+    if base is not None and base != current_prompt_sha(repo, worktree, base_branch):
+        reader.execute("SELECT agent.supersede_proposal(%s, %s)", (pid, now))
+        reader.commit()
+        return (
+            f"Proposal #{pid} is out of date: the generator prompt changed since it was "
+            "made, so it was not approved (marked superseded). The judge proposes again "
+            "against the current version."
+        )
     ok = reader.execute("SELECT agent.approve_proposal(%s, %s)", (pid, now)).fetchone()[0]
     reader.commit()
     if not ok:

@@ -27,6 +27,7 @@ from agent.schedule import checks
 
 CONFIRM = "✅"
 THUMBS = {"👍": "up", "👎": "down"}
+REACTION_CATCHUP = 50  # recent bot messages per channel checked for missed ✅ on startup
 
 
 @dataclass(frozen=True)
@@ -298,6 +299,27 @@ def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) 
                     missed.append(inc)
         n = await asyncio.to_thread(core.catch_up, missed)
         print(f"catch-up: handled {n} missed owner message(s)")
+        # ✅ given while the bot was offline: replay them (confirm / retire / approve are
+        # one-time and refuse a second time; 👍/👎 are not replayed, they would duplicate labels)
+        done = []
+        for cid in watched:
+            ch = client.get_channel(int(cid))
+            if ch is None:
+                continue
+            async for msg in ch.history(limit=REACTION_CATCHUP):
+                if msg.author.id != client.user.id:
+                    continue
+                for react in msg.reactions:
+                    if str(react.emoji) != CONFIRM:
+                        continue
+                    async for user in react.users():
+                        if str(user.id) == core.owner_id:
+                            res = await asyncio.to_thread(
+                                core.on_reaction, Reaction(str(msg.id), CONFIRM, str(user.id))
+                            )
+                            if res:
+                                done.append(res)
+        print(f"catch-up: handled {len(done)} missed ✅ reaction(s) {done}")
         if once:
             await client.close()
 
