@@ -383,3 +383,8 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - PASS tagging precision >= 0.95
   - PASS retrieval recall@8 >= 0.70 (mean of 3 runs)
   - PASS gitleaks full history
+
+## 2026-12-06 — Phase 8 started (build/phase-8 from main 5f7b61c)
+- Phases 1-7 merged into main locally and tagged phase-1..7-complete; owner pushed main and tags.
+- P8.2 README draft (fe216d9): description, capabilities, monthly cost (AI ~$5-10 from the spend ledger and sim runs; data free tiers; optional Tiingo Power $30 and roic.ai Individual $24; electricity), Windows 11 install from zero. winget IDs checked with `winget show`; pgvector steps from the official README (v0.8.7, VS 2022 Build Tools); Google's 7-day refresh-token expiry for External apps in Testing status confirmed in Google's OAuth docs. Not run end to end on a clean machine. golive scan: CLEAN. Awaiting owner review before merging into main.
+- Owner action flagged: if the Google Cloud project is in Testing status, the Gmail token from 2026-12-06 expires around 2026-12-13; publish the app and rerun `agent auth gmail`.
