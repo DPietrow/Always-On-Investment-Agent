@@ -28,6 +28,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("setup", help="idempotent machine setup (folders, config, DBs, roles, model)")
 
+    ver = sub.add_parser("verify", help="run a phase exit suite")
+    ver_sub = ver.add_subparsers(dest="verify_command", metavar="<what>", required=True)
+    ver_phase = ver_sub.add_parser("phase", help="phase exit checks (BUILD_PLAN Part D)")
+    ver_phase.add_argument("phase", type=int)
+    ver_phase.add_argument("--no-progress", action="store_true", help="don't append to PROGRESS.md")
+
     sim = sub.add_parser("sim", help="simulations against the test database")
     sim_sub = sim.add_subparsers(dest="sim_command", metavar="<action>", required=True)
     sim_run = sim_sub.add_parser("run", help="drive the job schedule with a simulated clock")
@@ -60,6 +66,19 @@ def _cmd_setup(args: argparse.Namespace) -> int:
     else:
         print("setup: no changes (everything already in place)")
     return 0
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    from agent.verify import verify_phase
+
+    results = verify_phase(args.phase, write_progress=not args.no_progress)
+    failed = [r for r in results if r.status == "FAIL"]
+    manual = [r for r in results if r.status == "MANUAL"]
+    print(
+        f"phase {args.phase}: {len(results) - len(failed) - len(manual)} pass, "
+        f"{len(failed)} fail, {len(manual)} manual"
+    )
+    return 1 if failed else 0
 
 
 def _cmd_sim(args: argparse.Namespace) -> int:
@@ -132,6 +151,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "migrate": _cmd_migrate,
         "sim": _cmd_sim,
         "setup": _cmd_setup,
+        "verify": _cmd_verify,
     }
     return handlers[args.command](args)
 

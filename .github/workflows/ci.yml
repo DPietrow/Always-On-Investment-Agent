@@ -34,7 +34,6 @@ jobs:
     env:
       # CI-only throwaway service container; never used outside this job.
       AGENT_TEST_DSN: postgresql://agent_owner:ci-only-not-a-secret@localhost:5432/agent_test
-      AGENT_HOME: ${{ runner.temp }}/agent-home
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
