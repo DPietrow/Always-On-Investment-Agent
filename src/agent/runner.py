@@ -159,7 +159,18 @@ def _recover(rt: Runtime, ctx: JobContext) -> None:
     ctx.extra["recover"] = out
 
 
+def _sync_portfolio(rt: Runtime, ctx: JobContext) -> None:
+    from agent.portfolio.snaptrade import SnapTradeAPI, sync
+
+    api = rt.extra.get("broker_api") or SnapTradeAPI.from_secrets()
+    stats = sync(
+        ctx.conn, api, rt.cfg.broker.taxable_account_name, rt.cfg.broker.taxable_alias, rt.clock
+    )
+    ctx.extra["sync"] = stats
+
+
 HANDLERS: dict[str, Callable[[Runtime, JobContext], object]] = {
+    "sync-portfolio": _sync_portfolio,
     "maintenance": _maintenance,
     "backup-offsite": _offsite,
     "ingest-morning": lambda rt, ctx: _pipeline(rt, ctx, MORNING_SOURCES),
