@@ -192,3 +192,11 @@ def test_rerun_same_day_adds_nothing(ctx):
         " (SELECT count(*) FROM core.events)"
     ).fetchone()
     assert before == after
+
+
+def test_share_class_symbols_use_finnhubs_dot():
+    from agent.inbox.sources.finnhub import finnhub_symbol
+
+    assert finnhub_symbol("BRK-B") == "BRK.B"  # BRK-B returns no news on Finnhub
+    assert finnhub_symbol("AAPL") == "AAPL"
+    assert finnhub_symbol("BF-B") == "BF.B"

@@ -308,9 +308,13 @@ def _sim_reports() -> CheckResult:
     try:
         with psycopg.connect(dsn) as conn:
             rows = conn.execute(
-                """SELECT r.run_date, r.report_text, m.thread_id FROM agent.runs r
+                # one row per report: its thread, if any message of the run has one (other
+                # messages about the run, such as the H14 rating prompts, are posted in the
+                # channel and are not the report's thread)
+                """SELECT r.run_date, r.report_text, max(m.thread_id) FROM agent.runs r
                    LEFT JOIN agent.messages m USING (run_id)
-                   WHERE r.job_name = 'report' AND r.mode = 'simulated'"""
+                   WHERE r.job_name = 'report' AND r.mode = 'simulated'
+                   GROUP BY r.run_id, r.run_date, r.report_text"""
             ).fetchall()
             failed = conn.execute(
                 "SELECT count(*) FROM agent.job_runs WHERE job_name='report' AND status='failed'"

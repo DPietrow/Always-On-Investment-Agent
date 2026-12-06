@@ -47,6 +47,13 @@ REC_KEYS = ("strongBuy", "buy", "hold", "sell", "strongSell")
 log = structlog.get_logger()
 
 
+def finnhub_symbol(ticker: str) -> str:
+    """Finnhub spells share classes with a dot (BRK.B); the rest of the system uses the SEC
+    hyphen (BRK-B), which Finnhub accepts but answers with no news. Stored rows keep BRK-B."""
+    base, sep, cls = ticker.partition("-")
+    return f"{base}.{cls}" if sep and len(cls) == 1 and base.isalpha() else ticker
+
+
 class FinnhubSource:
     name = "finnhub"
 
@@ -77,7 +84,7 @@ class FinnhubSource:
         """Like _get, but a per-symbol 403/404 (free tier has no access, e.g. mutual funds or
         some ETFs) is recorded as skipped instead of failing the whole run."""
         try:
-            return self._get(path, symbol=ticker, **params)
+            return self._get(path, symbol=finnhub_symbol(ticker), **params)
         except SourceError as e:
             if e.status in (403, 404):
                 self.skipped.append(f"{ticker}{path}")
