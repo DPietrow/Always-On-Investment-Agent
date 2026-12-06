@@ -367,3 +367,7 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - PASS tagging precision >= 0.95
   - FAIL retrieval recall@8 >= 0.74: 0.734 with the re-ranker (hybrid alone 0.638); owner set the bar at 0.74 (H12, 2026-12-06)
   - PASS gitleaks full history
+
+## 2026-12-06 — H12 retrieval: final owner decision
+- Bar: achievable recall@8 >= 0.70 with the re-ranker, fair metric, mean of 3 runs (golden.RECALL_BAR / RECALL_RUNS). Replaces 0.74, which was based on two favourable runs.
+- Next: rerun phase 1 exit (Tiingo hourly limit should have reset), then merge phases 1-7 into main locally and tag.

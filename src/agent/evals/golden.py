@@ -189,11 +189,13 @@ def _yes(v: str) -> bool:
 
 FAIR_SEARCH = 60  # search depth when collecting the owner-judged passages for a question
 FAIR_POOL = 20  # judged passages handed to the re-ranker (the sheet has 20 per question)
-# Owner decision (H12, 2026-12-06): recall@8 >= 0.74 with the re-ranker on the fair metric.
-# The plan's 0.80 was set before measuring; owner/model relevance agreement (kappa 0.28) puts
-# 0.75 and 0.80 within the labelling noise. 0.74, not 0.75: live runs score 0.745-0.755 (70-71
-# of 94), so a 0.75 bar flipped between runs by one passage (owner chose 0.74).
-RECALL_BAR = 0.74
+# Owner decision (H12, 2026-12-06, final): achievable recall@8 >= 0.70 with the re-ranker on the
+# fair metric, scored as the mean of RECALL_RUNS runs. The plan's 0.80 was set before measuring;
+# owner/model relevance agreement (kappa 0.28) puts these gaps within the labelling noise.
+# History: 0.75, then 0.74 on two favourable runs (0.745, 0.755); 13 runs on 2026-12-06
+# averaged ~0.72 (range 0.69-0.75), so single runs flipped around any bar near the mean.
+RECALL_BAR = 0.70
+RECALL_RUNS = 3  # the re-ranker is not deterministic: average out run-to-run swings
 
 
 def recall_at_k(
