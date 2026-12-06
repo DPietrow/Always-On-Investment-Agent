@@ -154,6 +154,12 @@ def render(
         )
     if report.feedback_line:
         lines.append(f"_{report.feedback_line}_")
+    unenforced = (packet.body.get("memory") or {}).get("unenforced") or []
+    if unenforced:
+        lines.append(
+            "📝 Your rules I can't enforce automatically (kept as notes): "
+            + "; ".join(u["content"] for u in unenforced)
+        )
     lines += ["", "**Macro**"] + [f"• {b.text} {refs(b.cites)}".rstrip() for b in report.macro]
     if report.holdings_news:
         lines += ["", "**Holdings & watchlist news**"]
