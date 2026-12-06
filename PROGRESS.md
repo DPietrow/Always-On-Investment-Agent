@@ -1,0 +1,43 @@
+# Build progress
+
+The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append-only log at the bottom.
+
+## Current state
+- **Phase:** 0 (branch `build/phase-0`)
+- **Current task:** P0.1 Repo scaffold
+- **Last green commit:** phase 0: none yet
+
+## Environment (checked 2026-12-05)
+- Postgres: **PG 17 on port 5434** (owner decision 2026-12-05; only instance with pgvector). PG 16 (5433) and PG 18 (5432) also run on this PC and are not used.
+- Python 3.12.9 (pinned via `.python-version`), uv 0.12.23, git 2.41.
+- Missing at check time: PowerShell 7, Ollama, gitleaks. All Postgres instances had `listen_addresses='*'` (plan 6.4 wants localhost only).
+
+## Human gates
+| Gate | Status | Notes |
+|---|---|---|
+| H1 GitHub repo | partial | Remote reachable via `git ls-remote`; owner to confirm it is private |
+| H2 Windows prereqs | partial | Git, Python 3.12, uv OK; pgvector files present for PG17. Missing pwsh 7, Ollama; Postgres listen_addresses fix needs admin |
+| H3 Postgres admin credential | pending | |
+| H4 Anthropic key | pending | |
+| H5 Data API keys + SEC UA | pending | |
+| H6 Gmail | pending | |
+| H7 Discord | pending | |
+| H8 SnapTrade | pending | |
+| H9 Fidelity exports | pending | |
+| H10 Offsite backup | pending | |
+| H11 License | default | MIT (BUILD_PLAN default if unanswered); owner may change |
+
+## Open issues
+- (none)
+
+## Assumptions
+- `docs/investment-agent-project-plan.md` renamed to `docs/PROJECT_PLAN.md` (BUILD_PLAN references that path) rather than copied, to keep a single source of truth.
+- Gate-free Phase 0 tasks (P0.1–P0.4, P0.8) proceed while H2/H3 are pending (owner-approved plan, 2026-12-05).
+
+## Live LLM spend
+| Phase | Spend (USD) |
+|---|---|
+| 0 | 0.00 |
+
+## Log
+- 2026-12-05 P0.1 started.
