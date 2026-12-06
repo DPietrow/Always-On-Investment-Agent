@@ -41,6 +41,8 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 - PG16 (5433) and PG18 (5432) still have `listen_addresses='*'`. Not used by this project; owner informed.
 
 ## Assumptions
+- P0.5 schema additions beyond plan 6.2: `available_at` on every raw/core/text fact table (and `known_at` kept where the plan names it); `dedupe_key` on core.insider_txns/core.events; `seq` on text.chunks; `benchmark` in agent.outcomes PK (SPY and sector ETF); `channel_id` on agent.messages; `structured` jsonb on agent.memory_items (constraint filters); `mode` on agent.job_runs; agent.adoption has its own id with nullable `rec_id` (off_list has no rec). No `now()` defaults anywhere: timestamps always come from agent.clock. raw.documents is immutable via trigger.
+- P0.6 grants beyond plan 6.3, each needed for a job to function: every job role can SELECT/INSERT/UPDATE agent.job_runs (logging + watermarks); ingest_writer derives agent.signals and may DELETE in text.* (re-chunk/re-embed) but raw is append-only; agent_reader also writes agent.shadow_candidates and agent.away_periods, reads agent.contribution_periods, and inserts memory_items only with status='proposed' (RLS); evaluator reads core.prices_daily (outcomes) and inserts agent.adoption. agent.schedule_slots is owner-only until P5.1 picks a scheduler role. Confirming memory (proposed->active) gets its own path in Phase 4.
 - `docs/investment-agent-project-plan.md` renamed to `docs/PROJECT_PLAN.md` (BUILD_PLAN references that path) rather than copied, to keep a single source of truth.
 - Gate-free Phase 0 tasks (P0.1-P0.4, P0.8) proceed while H2/H3 are pending (owner-approved plan, 2026-12-05).
 
