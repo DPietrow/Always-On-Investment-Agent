@@ -1,0 +1,171 @@
+"""P7.5: monthly calibration and scoreboard (project plan 11.6, 11.7).
+
+* Calibration: per report run with both Layer 2 scores and an owner 👍/👎, does the verifier's
+  overall verdict (every dimension passed) agree with the owner? Persistent disagreement means
+  the rubric needs fixing, and only the owner edits the rubric: the report just says so.
+* Scoreboard over a month of posts, at the 1-month (and later) checkpoint, excess return vs SPY:
+  1. all LLM recommendations, 2. the rules-only control arm, 3. the owner's actual buys,
+  4. SPY itself (absolute return). Sample sizes are always shown.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import math
+from dataclasses import dataclass
+
+import psycopg
+
+from agent.clock import ET
+from agent.evals.outcomes import add_months, total_return
+
+DISAGREE_ALERT = 0.70  # agreement below this, with enough labels, flags the rubric
+MIN_LABELS = 10
+
+
+@dataclass
+class Calibration:
+    n: int
+    agree: int
+    verifier_pass_owner_down: int
+    verifier_fail_owner_up: int
+
+    @property
+    def agreement(self) -> float | None:
+        return self.agree / self.n if self.n else None
+
+    @property
+    def needs_rubric_review(self) -> bool:
+        return self.n >= MIN_LABELS and (self.agreement or 0) < DISAGREE_ALERT
+
+
+def calibration(conn: psycopg.Connection, start: dt.datetime, end: dt.datetime) -> Calibration:
+    rows = conn.execute(
+        """WITH l2 AS (SELECT run_id, bool_and(passed) AS ok FROM agent.verifier_scores
+                       WHERE layer = 2 GROUP BY run_id),
+                lab AS (SELECT DISTINCT ON (run_id) run_id, reaction FROM agent.human_labels
+                        WHERE reaction IN ('up', 'down') AND labeled_at >= %s AND labeled_at < %s
+                        ORDER BY run_id, labeled_at DESC)
+           SELECT l2.ok, lab.reaction FROM l2 JOIN lab USING (run_id)""",
+        (start, end),
+    ).fetchall()
+    c = Calibration(len(rows), 0, 0, 0)
+    for ok, reaction in rows:
+        if ok == (reaction == "up"):
+            c.agree += 1
+        elif ok:
+            c.verifier_pass_owner_down += 1
+        else:
+            c.verifier_fail_owner_up += 1
+    return c
+
+
+@dataclass
+class Arm:
+    name: str
+    excess: list[float]
+
+    @property
+    def n(self) -> int:
+        return len(self.excess)
+
+    @property
+    def mean(self) -> float | None:
+        return sum(self.excess) / self.n if self.n else None
+
+    @property
+    def ci95(self) -> float | None:
+        if self.n < 2:
+            return None
+        m = self.mean
+        sd = math.sqrt(sum((x - m) ** 2 for x in self.excess) / (self.n - 1))
+        return 1.96 * sd / math.sqrt(self.n)
+
+
+def _rec_excess(conn, kinds: tuple[str, ...], start, end, horizon: str) -> list[float]:
+    return [
+        float(x)
+        for (x,) in conn.execute(
+            """SELECT o.excess FROM agent.outcomes o JOIN agent.recommendations r USING (rec_id)
+           WHERE o.benchmark = 'SPY' AND o.horizon = %s AND r.kind = ANY(%s)
+             AND r.posted_at >= %s AND r.posted_at < %s""",
+            (horizon, list(kinds), start, end),
+        ).fetchall()
+    ]
+
+
+def _owner_excess(conn, alias: str, start, end, months: int, now) -> list[float]:
+    out = []
+    for ticker, day in conn.execute(
+        """SELECT ticker, trade_date FROM core.broker_txns WHERE account_alias = %s
+           AND action = 'BUY' AND ticker IS NOT NULL AND ticker <> '$CASH'
+           AND trade_date >= %s AND trade_date < %s""",
+        (alias, start.astimezone(ET).date(), end.astimezone(ET).date()),
+    ).fetchall():
+        target = add_months(day, months)
+        if target > now.astimezone(ET).date():
+            continue
+        tr, br = (total_return(conn, t, day, target, now) for t in (ticker, "SPY"))
+        if tr is not None and br is not None:
+            out.append(tr - br)
+    return out
+
+
+def scoreboard(
+    conn: psycopg.Connection,
+    alias: str,
+    start: dt.datetime,
+    end: dt.datetime,
+    now: dt.datetime,
+    horizon: str = "1m",
+) -> tuple[list[Arm], float | None]:
+    months = int(horizon.rstrip("m"))
+    arms = [
+        Arm("LLM recommendations", _rec_excess(conn, ("pick", "watch"), start, end, horizon)),
+        Arm("Rules-only control", _rec_excess(conn, ("control",), start, end, horizon)),
+        Arm("Your actual buys", _owner_excess(conn, alias, start, end, months, now)),
+    ]
+    d0 = conn.execute(
+        "SELECT max(date) FROM core.prices_daily WHERE ticker = 'SPY' AND date < %s"
+        " AND available_at <= %s",
+        (start.astimezone(ET).date(), now),
+    ).fetchone()[0]
+    d1 = conn.execute(
+        "SELECT max(date) FROM core.prices_daily WHERE ticker = 'SPY' AND date < %s"
+        " AND available_at <= %s",
+        (end.astimezone(ET).date(), now),
+    ).fetchone()[0]
+    spy = total_return(conn, "SPY", d0, d1, now) if d0 and d1 and d1 > d0 else None
+    return arms, spy
+
+
+def render(month: str, cal: Calibration, arms: list[Arm], spy: float | None, horizon: str) -> str:
+    lines = [f"**Monthly scoreboard: posts in {month}** (excess return vs SPY at {horizon})"]
+    for a in arms:
+        if a.n == 0:
+            lines.append(f"- {a.name}: no resolved checkpoints yet")
+            continue
+        ci = f" ±{a.ci95:.1%}" if a.ci95 is not None else ""
+        lines.append(f"- {a.name}: {a.mean:+.2%}{ci} (n={a.n})")
+    lines.append(
+        f"- SPY itself over the month: {spy:+.2%}"
+        if spy is not None
+        else "- SPY itself: not enough prices"
+    )
+    lines.append("Small samples are noise; signal weights don't change below 30 resolved picks.")
+    lines.append("")
+    lines.append("**Verifier calibration** (Layer 2 verdict vs your 👍/👎)")
+    if cal.n == 0:
+        lines.append("- no runs with both a Layer 2 score and your label this month")
+    else:
+        lines.append(
+            f"- agreement {cal.agreement:.0%} over {cal.n} labelled runs "
+            f"({cal.verifier_pass_owner_down} passed but you 👎, "
+            f"{cal.verifier_fail_owner_up} failed but you 👍)"
+        )
+        if cal.needs_rubric_review:
+            lines.append(
+                "- ⚠️ Persistent disagreement: the rubric likely needs fixing. Only you "
+                "edit `prompts/verifier_rubric.md`."
+            )
+    return "\n".join(lines)

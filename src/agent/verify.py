@@ -374,6 +374,34 @@ def _multi(fn: Callable[[], list[CheckResult]]) -> Callable[[], list[CheckResult
 
 
 PHASE_CHECKS: dict[int, list[Callable[[], CheckResult]]] = {
+    7: [
+        _cmd_check("ruff check", _uv("ruff", "check", ".")),
+        _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),
+        _cmd_check(
+            "outcomes, judge, replay rule, gate, scoreboard (simulated data)",
+            _uv(
+                "pytest",
+                "-q",
+                "tests/test_outcomes.py",
+                "tests/test_judge.py",
+                "tests/test_replay.py",
+                "tests/test_gate.py",
+                "tests/test_scoreboard.py",
+            ),
+        ),
+        _cmd_check(
+            "judge names the seeded failure pattern (live Opus)", _uv("agent", "eval", "judge")
+        ),
+        _manual(
+            "regression rule live: worse prompt blocked, better passes (agent eval replay)",
+            "recorded in PROGRESS.md (Batch API, ~$0.5 per pair)",
+        ),
+        _manual(
+            "full proposal -> replay -> ✅ cycle in the test channels (H17)",
+            "owner reacts ✅ to the [TEST] proposal with `agent bot` running",
+        ),
+        _gitleaks_history,
+    ],
     6: [
         _cmd_check("ruff check", _uv("ruff", "check", ".")),
         _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),

@@ -205,8 +205,10 @@ def _buy_candidates(rt: Runtime, ctx: JobContext) -> None:
 def _judge_weekly(rt: Runtime, ctx: JobContext) -> None:
     """P7.2-P7.4: judge -> replay (Batch API) -> #proposals (owner ✅ approves in the bot)."""
     from agent.evals import gate, judge, replay
+    from agent.evals.outcomes import measure_all
     from agent.llm import AnthropicLLM, LLMClient, load_prompt
 
+    measure_all(ctx.conn, rt.clock.now())  # outcome summaries the judge reads
     llm = LLMClient(AnthropicLLM(), "judge-weekly", False, rt.cfg.llm.monthly_budget_usd)
     pid, prop, note = judge.run_judge(ctx.conn, llm, rt.clock.now())
     ctx.extra["judge"] = note
@@ -241,7 +243,29 @@ def _judge_weekly(rt: Runtime, ctx: JobContext) -> None:
     ctx.extra["usage"] = {"tokens": llm.usage["tokens"], "cost_usd": llm.usage["cost_usd"]}
 
 
+def _calibrate_monthly(rt: Runtime, ctx: JobContext) -> None:
+    """P7.5: outcomes, then last month's scoreboard and verifier calibration (no LLM)."""
+    from agent.clock import at_et
+    from agent.evals import scoreboard as sb
+    from agent.evals.outcomes import measure_all
+
+    now = rt.clock.now()
+    measure_all(ctx.conn, now)
+    first = now.date().replace(day=1)
+    prev = (first - dt.timedelta(days=1)).replace(day=1)
+    start, end = at_et(prev, 0), at_et(first, 0)
+    cal_ = sb.calibration(ctx.conn, start, end)
+    # posts of last month mostly reach the 1-month checkpoint during this month: report the
+    # month before that at 1m, so every arm has resolved outcomes
+    prev2 = (prev - dt.timedelta(days=1)).replace(day=1)
+    arms, spy = sb.scoreboard(
+        ctx.conn, rt.cfg.broker.taxable_alias, at_et(prev2, 0), at_et(prev, 0), now, "1m"
+    )
+    rt.outbox().post("daily_report", sb.render(f"{prev2:%Y-%m}", cal_, arms, spy, "1m"))
+
+
 HANDLERS: dict[str, Callable[[Runtime, JobContext], object]] = {
+    "calibrate-monthly": _calibrate_monthly,
     "judge-weekly": _judge_weekly,
     "cash-check": _cash_check,
     "buy-candidates": _buy_candidates,

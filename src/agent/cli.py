@@ -68,6 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
             "conversation",
             "judge",
             "replay",
+            "gate-e2e",
         ],
     )
     ev.add_argument("--only", help="conversation: run scenarios whose name contains this")
@@ -339,6 +340,77 @@ def _replay_cmd(args: argparse.Namespace) -> int:
     return 0 if v.passed else 1
 
 
+def _gate_e2e() -> int:
+    """P7.4 end to end (H17): seeded judge proposal -> replay (Batch API, sim packets) ->
+    #proposals in the test channels. The owner reacts ✅ there while `agent bot` runs."""
+    import tempfile
+
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+    from psycopg.types.json import Jsonb
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.evals import gate, judge_sim, replay
+    from agent.llm import AnthropicLLM, LLMClient, load_prompt
+    from agent.outbox import discord_outbox
+
+    cfg = load_config()
+    if cfg.environment != "test":
+        print("refusing: the end-to-end gate check posts only while environment is 'test'")
+        return 2
+    llm = LLMClient(AnthropicLLM(), "eval-gate", False, cfg.llm.monthly_budget_usd)
+    ok, detail = judge_sim.run(llm)
+    print(f"judge: {detail}")
+    if not ok:
+        return 1
+    sim_dsn = make_conninfo(db.owner_dsn("test", cfg), dbname=judge_sim.DB)
+    with psycopg.connect(sim_dsn) as c:
+        diagnosis, diff, meta = c.execute(
+            "SELECT diagnosis, diff, replay_results FROM agent.change_proposals"
+            " ORDER BY proposal_id DESC LIMIT 1"
+        ).fetchone()
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "generator.md").write_text(meta["new_text"], encoding="utf-8")
+    replay_dsn = make_conninfo(db.owner_dsn("test", cfg), dbname="agent_sim_test")
+    with psycopg.connect(replay_dsn) as c:
+        verdict = replay.replay(
+            c,
+            load_prompt("generator"),
+            load_prompt("generator", tmp),
+            "numbers",
+            replay.batched(llm, SystemClock()),
+            10,
+            True,
+        )
+    now = SystemClock().now()
+    with psycopg.connect(db.role_dsn("evaluator", "live", cfg)) as ev:
+        pid = ev.execute(
+            "INSERT INTO agent.change_proposals (diagnosis, diff, replay_results, status,"
+            " created_at) VALUES (%s, %s, %s, 'proposed', %s) RETURNING proposal_id",
+            ("[TEST] " + diagnosis, diff, Jsonb(meta), now),
+        ).fetchone()[0]
+        ev.commit()
+        gate.record_verdict(ev, pid, verdict, now)
+    out = discord_outbox(cfg)
+    text = gate.proposal_message(pid, "[TEST] " + diagnosis, diff, verdict)
+    msg_id = out.post("proposals", text)
+    with psycopg.connect(db.role_dsn("agent_reader", "live", cfg)) as r:
+        r.execute(
+            "INSERT INTO agent.messages (discord_id, channel_id, author, body, sent_at)"
+            " VALUES (%s, %s, 'agent', %s, %s)",
+            (msg_id, cfg.active_channels.proposals, text, now),
+        )
+        r.commit()
+    print(
+        f"proposal #{pid} posted to the test #proposals channel; replay "
+        f"{'PASS' if verdict.passed else 'BLOCKED'} {verdict.reasons}; cost "
+        f"${llm.usage['cost_usd']:.3f}. Owner: run `uv run agent bot` and react ✅."
+    )
+    return 0
+
+
 def _judge_sim() -> int:
     """P7.2: seeded-pattern simulation with the live Opus judge (scratch *_test database)."""
     from agent.config import load_config
@@ -429,6 +501,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         return _judge_sim()
     if args.what == "replay":
         return _replay_cmd(args)
+    if args.what == "gate-e2e":
+        return _gate_e2e()
     out = golden.labels_dir()
     as_of = SystemClock().now()
     if args.what == "tagging":
