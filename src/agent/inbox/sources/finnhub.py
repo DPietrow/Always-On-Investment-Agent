@@ -1,0 +1,246 @@
+"""Finnhub free tier (P1.5, owner revision 2026-12-06): company news, recommendation trends,
+earnings surprises, basic metrics and the earnings calendar. Price targets and estimates are
+premium and not used.
+
+Point-in-time rules (conservative; documented in PROGRESS.md):
+* news: visible from its publish time.
+* recommendation trends: monthly periods before the current month are treated as historical
+  snapshots (as_of = period); the current period is snapshotted daily (as_of = today).
+* earnings surprises: visible from min(fetch time, quarter end + 60 days).
+* basic metrics: live snapshot (as_of = today, visible from the fetch time).
+* earnings calendar: visible from min(fetch time, event date - 7 days).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Iterator, Sequence
+
+import psycopg
+import structlog
+from psycopg.types.json import Jsonb
+
+from agent.clock import Clock, at_et
+from agent.inbox.http import HttpClient, SourceError
+from agent.inbox.sources import Payload
+from agent.inbox.sources.timing import end_of_day, from_unix, parse_date
+
+BASE = "https://finnhub.io/api/v1"
+RATE = (55, 60.0)  # free tier: 60 calls/minute
+NEWS_LOOKBACK = dt.timedelta(days=365)  # free tier keeps ~1 year of company news
+REFETCH = dt.timedelta(days=2)
+SURPRISE_DELAY = dt.timedelta(days=60)
+CALENDAR_LEAD = dt.timedelta(days=7)
+CALENDAR_AHEAD = dt.timedelta(days=45)
+METRIC_KEYS = (
+    "beta",
+    "52WeekHigh",
+    "52WeekLow",
+    "10DayAverageTradingVolume",
+    "marketCapitalization",
+    "peBasicExclExtraTTM",
+    "epsGrowthTTMYoy",
+    "revenueGrowthTTMYoy",
+    "dividendYieldIndicatedAnnual",
+)
+REC_KEYS = ("strongBuy", "buy", "hold", "sell", "strongSell")
+log = structlog.get_logger()
+
+
+class FinnhubSource:
+    name = "finnhub"
+
+    def __init__(
+        self,
+        tickers: Sequence[str],
+        token: str,
+        http: HttpClient,
+        start: dt.date,
+        end: dt.date | None = None,
+    ) -> None:
+        self.tickers, self.token, self.http = list(tickers), token, http
+        self.start, self.end = start, end
+
+    def _get(self, path: str, **params):
+        return self.http.get_json(
+            f"{BASE}{path}", params=params, headers={"X-Finnhub-Token": self.token}
+        )
+
+    def fetch(self, since: str | None, clock: Clock) -> Iterator[Payload]:
+        today = self.end or clock.today()
+        fetched_at = clock.now()
+        news_from = max(self.start, today - NEWS_LOOKBACK)
+        if since:
+            news_from = max(news_from, parse_date(since) - REFETCH)
+        meta = {"fetched_at": fetched_at.isoformat()}
+        for t in self.tickers:
+            yield from self._news(t, news_from, today, meta)
+            yield from self._snapshot(
+                "recommendation", t, "/stock/recommendation", today, fetched_at, meta
+            )
+            yield from self._snapshot("earnings", t, "/stock/earnings", today, fetched_at, meta)
+            if self.end is None or self.end >= clock.today():  # metrics are live-only
+                yield from self._snapshot(
+                    "metric", t, "/stock/metric", today, fetched_at, meta, metric="all"
+                )
+            yield from self._calendar(t, today, fetched_at, meta)
+
+    # --- helpers -------------------------------------------------------------------------
+
+    def _news(self, t: str, start: dt.date, end: dt.date, meta: dict) -> Iterator[Payload]:
+        items = self._get(
+            "/company-news", symbol=t, **{"from": start.isoformat(), "to": end.isoformat()}
+        )
+        if not isinstance(items, list):
+            raise SourceError(f"finnhub: company-news for {t} is not a list")
+        for item in items:
+            if not {"id", "datetime", "headline"} <= item.keys():
+                raise SourceError(f"finnhub: news item missing keys for {t}")
+            published = from_unix(item["datetime"])
+            # `related` echoes the queried symbol; keep it out of the body so the same article
+            # fetched under two tickers dedupes (the ticker link travels in meta).
+            article = {k: v for k, v in item.items() if k != "related"}
+            yield Payload(
+                self.name,
+                f"news:{item['id']}",
+                published,
+                {"kind": "news", "item": article},
+                url=item.get("url"),
+                watermark=end.isoformat(),
+                meta={**meta, "ticker": t},
+            )
+
+    def _snapshot(self, kind, t, path, today, fetched_at, meta, **params) -> Iterator[Payload]:
+        data = self._get(path, symbol=t, **params)
+        if kind == "metric":
+            if not isinstance(data, dict):
+                raise SourceError(f"finnhub: metric for {t} is not an object")
+            data = {"metric": {k: (data.get("metric") or {}).get(k) for k in METRIC_KEYS}}
+        elif not isinstance(data, list):
+            raise SourceError(f"finnhub: {kind} for {t} is not a list")
+        if not data or (kind == "metric" and not any(data["metric"].values())):
+            return
+        yield Payload(
+            self.name,
+            f"{kind}:{t}",
+            fetched_at,
+            {"kind": kind, "ticker": t, "as_of": today.isoformat(), "data": data},
+            watermark=today.isoformat(),
+            meta=meta,
+        )
+
+    def _calendar(self, t, today, fetched_at, meta) -> Iterator[Payload]:
+        data = self._get(
+            "/calendar/earnings",
+            symbol=t,
+            **{
+                "from": (today - CALENDAR_AHEAD).isoformat(),
+                "to": (today + CALENDAR_AHEAD).isoformat(),
+            },
+        )
+        rows = (data or {}).get("earningsCalendar") if isinstance(data, dict) else None
+        if rows is None:
+            raise SourceError(f"finnhub: earnings calendar for {t} has unexpected shape")
+        for r in rows:
+            event_date = parse_date(r["date"])
+            visible = min(fetched_at, at_et(event_date - CALENDAR_LEAD, 0))
+            yield Payload(
+                self.name,
+                f"calendar:{t}:{r['date']}",
+                visible,
+                {"kind": "calendar", "ticker": t, "row": r},
+                watermark=today.isoformat(),
+                meta=meta,
+            )
+
+    # --- normalize -------------------------------------------------------------------------
+
+    def normalize(self, conn: psycopg.Connection, raw_id: int, payload: Payload) -> None:
+        kind = payload.body["kind"]
+        fetched_at = dt.datetime.fromisoformat(payload.meta["fetched_at"])
+        if kind == "news":
+            self._norm_news(conn, raw_id, payload, fetched_at)
+        elif kind == "calendar":
+            r, t = payload.body["row"], payload.body["ticker"]
+            conn.execute(
+                "INSERT INTO core.events (ticker, event_type, event_date, known_at, payload,"
+                " dedupe_key, available_at) VALUES (%s, 'earnings', %s, %s, %s, %s, %s)"
+                " ON CONFLICT (dedupe_key) DO NOTHING",
+                (
+                    t,
+                    parse_date(r["date"]),
+                    payload.available_at,
+                    Jsonb(r),
+                    f"earnings:{t}:{r['date']}",
+                    payload.available_at,
+                ),
+            )
+        else:
+            rows = list(self._snapshot_rows(payload, fetched_at))
+            with conn.cursor() as cur:
+                cur.executemany(
+                    "INSERT INTO core.estimates_snap (ticker, as_of, metric, period, consensus,"
+                    " n_analysts, available_at) VALUES (%s, %s, %s, %s, %s, %s, %s)"
+                    " ON CONFLICT DO NOTHING",
+                    rows,
+                )
+
+    def relink(self, conn: psycopg.Connection, raw_id: int, payload: Payload) -> None:
+        if payload.body.get("kind") == "news":
+            conn.execute(
+                "INSERT INTO text.doc_tickers (doc_id, ticker, relevance)"
+                " SELECT doc_id, %s, 1.0 FROM text.documents WHERE raw_id = %s"
+                " ON CONFLICT DO NOTHING",
+                (payload.meta["ticker"], raw_id),
+            )
+
+    def _norm_news(self, conn, raw_id, payload, fetched_at) -> None:
+        item = payload.body["item"]
+        doc_id = conn.execute(
+            "INSERT INTO text.documents (raw_id, source, doc_type, published_at, available_at,"
+            " known_at, title, trust_tier) VALUES (%s, %s, 'news', %s, %s, %s, %s, 2)"
+            " RETURNING doc_id",
+            (
+                raw_id,
+                f"finnhub:{item.get('source') or 'news'}",
+                payload.available_at,
+                payload.available_at,
+                max(fetched_at, payload.available_at),
+                item["headline"],
+            ),
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO text.doc_tickers (doc_id, ticker, relevance) VALUES (%s, %s, 1.0)"
+            " ON CONFLICT DO NOTHING",
+            (doc_id, payload.meta["ticker"]),
+        )
+
+    def _snapshot_rows(self, payload: Payload, fetched_at: dt.datetime):
+        kind, t = payload.body["kind"], payload.body["ticker"]
+        today = dt.date.fromisoformat(payload.body["as_of"])
+        data = payload.body["data"]
+        if kind == "recommendation":
+            month_start = today.replace(day=1)
+            for r in data:
+                period = parse_date(r["period"])
+                historical = period < month_start
+                as_of = period if historical else today
+                visible = end_of_day(period) if historical else fetched_at
+                n = sum(int(r.get(k) or 0) for k in REC_KEYS)
+                for k in REC_KEYS:
+                    yield (t, as_of, f"rec_{k}", period.isoformat(), r.get(k), n, visible)
+        elif kind == "earnings":
+            for r in data:
+                period = parse_date(r["period"])
+                visible = min(fetched_at, end_of_day(period + SURPRISE_DELAY))
+                for key, metric in (
+                    ("actual", "eps_actual"),
+                    ("estimate", "eps_estimate"),
+                    ("surprisePercent", "eps_surprise_pct"),
+                ):
+                    if r.get(key) is not None:
+                        yield (t, period, metric, period.isoformat(), r[key], None, visible)
+        elif kind == "metric":
+            for key, value in data["metric"].items():
+                if value is not None:
+                    yield (t, today, f"metric_{key}", "snapshot", value, None, fetched_at)
