@@ -262,3 +262,11 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 - Fix 2 (33cb44b): a single proposal is merged into the answer (one message); the owner's ✅ is acknowledged in the channel. The ✅ itself always worked (DB: rule #1 retired, preference #2 active); without an acknowledgement in the history, the chat model kept calling items pending.
 - Earlier this day: LLM token floor 2048 (22a34ea), re-ranker v2 (6338b24, recall@8 0.745 on owner labels; owner accepts 0.75 if model grading is close: Haiku vs owner kappa 0.28 overall, 0.61 on a held-out half).
 - H15: PASS pending the owner's re-check of ✅ acknowledgements. Retag with the corrected subject judge running; then rescore H12 tagging and owner adjudication of disagreements.
+
+## 2026-12-06 — H12 tagging: PASS (owner rulings)
+- Retag with the fixed subject judge (2048-token floor): 3,863 documents, $0.17.
+- Owner labels on the current tagger: 65/69 = 94.2% (original marks). The owner ruled on the 4 remaining disagreements: conceded 3 (BAC ownership article, QQQM adds Apple, PG vs CL dividends), kept 1 (market wrap is not about AMD).
+- Adjudicated precision 68/69 = 98.6%. Rulings are a separate column ("adjudicated (y/n)") in the labels file; the original marks are kept and reported. A copy from before the rulings is saved next to it.
+- The verify check now scores the current tagger with tagging_rescore (owner rulings applied); the old check measured the share of y marks in the exported sample.
+- Cost of stricter tagging: 7 tags the owner marked correct are now "mention" level (0.6).
+- H12 retrieval: achievable recall@8 0.745 with re-ranker v2. Threshold 0.80 unchanged; the owner's conditional acceptance of 0.75 is pending (model vs owner agreement: kappa 0.28 overall, 0.61 on a held-out half).

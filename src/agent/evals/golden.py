@@ -237,16 +237,27 @@ def write_queries_preview(queries: Sequence[dict]) -> str:
     return "\n".join(f"{i}: {q['query']}" for i, q in enumerate(queries))
 
 
+ADJUDICATED = "adjudicated (y/n)"
+
+
+def owner_mark(row: dict) -> str:
+    """The owner's label; an adjudication (the owner's later ruling on a disagreement with the
+    tagger, H12 2026-12-06) replaces the original mark. Both are kept in the file."""
+    return (row.get(ADJUDICATED) or "").strip() or row["correct (y/n)"].strip()
+
+
 def tagging_rescore(conn, labels: Path) -> dict:
     """The owner's labels applied to the current tags: a labelled (document, ticker) pair is
     still a tag about the company if its relevance is >= ABOUT. Precision is measured on the pairs
-    still tagged; ``lost_correct`` counts correct tags the stricter tagger dropped."""
+    still tagged; ``lost_correct`` counts correct tags the stricter tagger dropped.
+    ``precision_original`` ignores adjudications."""
     from agent.inbox.tagging import ABOUT
 
-    kept_yes = kept_no = lost_yes = removed_no = 0
+    kept_yes = kept_no = lost_yes = removed_no = orig_yes = adjudicated = 0
     with labels.open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
-            mark = row["correct (y/n)"].strip()
+            original = row["correct (y/n)"].strip()
+            mark = owner_mark(row)
             if not mark:
                 continue
             rel = conn.execute(
@@ -254,6 +265,8 @@ def tagging_rescore(conn, labels: Path) -> dict:
                 (int(row["doc_id"]), row["ticker"]),
             ).fetchone()
             kept = rel is not None and rel[0] is not None and float(rel[0]) >= ABOUT
+            adjudicated += mark != original
+            orig_yes += kept and _yes(original)
             if _yes(mark):
                 kept_yes, lost_yes = kept_yes + kept, lost_yes + (not kept)
             else:
@@ -261,6 +274,8 @@ def tagging_rescore(conn, labels: Path) -> dict:
     kept = kept_yes + kept_no
     return {
         "precision": kept_yes / kept if kept else None,
+        "precision_original": orig_yes / kept if kept else None,
+        "adjudicated": adjudicated,
         "kept": kept,
         "wrong_removed": removed_no,
         "wrong_still_tagged": kept_no,

@@ -226,12 +226,25 @@ def _labels() -> list[CheckResult]:
     out = []
     tag_file = golden.labels_dir() / golden.TAGGING_FILE
     try:
-        precision, n = golden.tagging_precision(tag_file)
+        # the CURRENT tagger scored against the owner's labels (owner rulings on disagreements
+        # applied, H12 2026-12-06); the share of y marks in the exported sample measured the
+        # tagger as it was at export time
+        import psycopg
+
+        from agent import db
+
+        golden.tagging_precision(tag_file)  # raises if the sheet is missing or unlabelled
+        with psycopg.connect(db.owner_dsn("live")) as conn:
+            s = golden.tagging_rescore(conn, tag_file)
+        if s["precision"] is None:
+            raise ValueError("no labelled tags are still tagged")
         out.append(
             CheckResult(
                 "tagging precision >= 0.95",
-                "PASS" if precision >= 0.95 else "FAIL",
-                f"{precision:.3f} on {n} labels",
+                "PASS" if s["precision"] >= 0.95 else "FAIL",
+                f"{s['precision']:.3f} on {s['kept']} current tags "
+                f"(owner's original marks {s['precision_original']:.3f}; "
+                f"{s['adjudicated']} owner rulings)",
             )
         )
     except (FileNotFoundError, ValueError):
