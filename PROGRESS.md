@@ -127,3 +127,47 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - `agent verify phase 5`: 7 pass / 0 fail / 2 manual (H16: task registration P5.6 and the wake test P5.8 need the owner's Windows password and S4 approval).
   - Assumption: the official Task Scheduler XSD isn't shipped with Windows, so XML gets structural validation; registration (H16) is the final check.
   - setup now generates pg-scheduler and pg-backup passwords in Credential Manager. Migrations 0013/0014 are applied to live `agent` and test.
+- 2026-12-06 05:10-05:32 ET Phase 6 on build/phase-6:
+  - P6.1/P6.2 0e2d477: SnapTrade Personal-key read-only sync. Live sync matches the same-day Fidelity CSV on every ticker and quantity.
+    - The core money-market position is already in SnapTrade's cash balance, so it's skipped.
+    - CSV history imports only before SnapTrade coverage. 44 overlapping CSV rows imported by mistake (the first sync failed) were removed from live; SnapTrade covers back to 2024-12.
+  - P6.3 719c233: trade-claim reconciliation (migration 0015). Live: 5 recent broker trades recorded as unclaimed; the next report asks about them.
+  - P6.4 63d29d0 + b8bf9e1: portfolio checks with boundary tests.
+    - 63d29d0 was committed with one order-dependent test failing; it was fixed in b8bf9e1 (the suite was green before each later commit).
+    - Generator prompt is now v4; packet v2.
+  - b7167a0: commodity trusts (GLD) are never candidates.
+  - P6.5 7d8b189: contribution flow (migration 0016: broker_sync writes contribution_periods).
+  - Live `agent ingest edgar` filled core.company_profile (4 operating companies in the universe).
+  - Started `agent verify phase 1` rerun at 05:32 (Tiingo quota reset; long-running).
+- 2026-12-06 05:38 ET `agent verify phase 6`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS sync, CSV, reconciliation, claims, contributions
+  - PASS boundary tests for every limit + wash-sale flag
+  - PASS synthetic adoption scenarios
+  - PASS live sync matches a same-day Fidelity CSV (every ticker and quantity)
+  - PASS database scan finds no account numbers (live)
+  - PASS gitleaks full history
+- 2026-12-06 05:41 ET `agent verify phase 1`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS fault injection + dedupe + watermark tests
+  - MANUAL live contract tests: passed except gmail (gmail-token missing) (owner step)
+  - PASS backfill 20+ trading days
+  - PASS zero gaps (prices + daily FRED)
+  - PASS 100% rows have available_at
+  - PASS idempotent rerun adds zero rows
+  - MANUAL tagging precision >= 0.95: needs owner labels (H12): agent eval golden-export
+  - MANUAL retrieval recall@8 >= 0.80: needs owner labels (H12)
+  - PASS gitleaks full history
+- 2026-12-06 05:32-05:45 ET (then usage limit; resumed 09:31 ET, after the 8-hour authorization ended at 08:50 ET):
+  - **Phase 1 exit rerun: 8 pass / 0 fail / 3 manual.** The ANT gap is fixed. Manual: Gmail consent and the H12 labels.
+  - **Phase 6** (`agent verify phase 6`): 8 pass / 0 fail / 0 manual.
+    - P6.6 6b6da29: adoption labels + account-number scan (migration 0017). Live DB scan is clean.
+    - build/phase-6 pushed.
+  - **Phase 7** on build/phase-7 (local only, not pushed):
+    - P7.1 081cc6d: outcome checkpoints incl. shadow candidates (migration 0018, applied to live).
+    - P7.2 (this commit, deterministic part): prompts/judge.md v1 (Opus), agent/evals/judge.py (failure patterns with report sentences, find/replace edits validated, rubric/policy edits refused, proposals stored as `proposed`), fake-model tests.
+  - NEXT: P7.2 live seeded-pattern simulation (`agent eval judge`, ~$0.2), P7.3 replay + regression rule, P7.4 approval flow (H17), P7.5 calibration + scoreboard.
+  - Stopped at 09:31 ET: the owner's 8-hour authorization (push at will; work beyond Phase 0) expired at 08:50 ET.
+  - Full suite: 685 passed.
