@@ -125,6 +125,7 @@ def render(
     late_at: dt.datetime | None = None,
     newsletter_missing: str | None = None,
     simulated: bool = False,
+    warning: str | None = None,
 ) -> list[str]:
     excerpts = {e["cite"]: e for c in packet.body["candidates"] for e in c["excerpts"]}
     order: list[str] = []
@@ -142,6 +143,9 @@ def render(
     lines = [f"**Daily report: {date}**"]
     if simulated:
         lines.append("🧪 Simulation over historical data: not a live report or recommendation.")
+    if warning:
+        lines.append("⚠️ **Automated checks still failed after one retry; read with care:**")
+        lines += [f"  {line}" for line in warning.splitlines()[:8]]
     if late_at:
         lines.append(f"⏰ Late report (generated {late_at:%H:%M} ET).")
     if newsletter_missing:

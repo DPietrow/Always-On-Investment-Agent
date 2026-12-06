@@ -18,6 +18,9 @@ from dataclasses import dataclass
 import psycopg
 
 from agent.clock import at_et
+from agent.evals import verifier_l1 as l1
+from agent.evals.verifier_l1 import Check
+from agent.generate.ledger import record_control, record_recommendations
 from agent.generate.packet import Packet, build_packet, store_packet
 from agent.generate.report import GeneratorError, Report, generate, render
 from agent.jobs import JobContext
@@ -39,7 +42,7 @@ class ReportDeps:
     llm: LLMClient
     outbox: Outbox
     refresh_inbox: Callable[[JobContext], None] | None = None  # gmail fetch + index (live)
-    verify: Callable[[Report, Packet], tuple[bool, str]] | None = None  # Phase 3
+    verify: Callable[[Report, Packet], list[Check]] | None = l1.verify_l1
 
 
 def anchor_arrived(conn: psycopg.Connection, day: dt.date, now: dt.datetime) -> bool:
@@ -94,12 +97,14 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
         ctx.extra["usage"]["tokens"] = deps.llm.usage["tokens"] - tokens_before
         ctx.extra["usage"]["cost_usd"] = deps.llm.usage["cost_usd"] - cost_before
 
+    checks: list[Check] = []
     try:
         report, prompt = generate(deps.llm, packet)
         if deps.verify:
-            ok, feedback = deps.verify(report, packet)
-            if not ok:
-                report, prompt = generate(deps.llm, packet, feedback=feedback)
+            checks = deps.verify(report, packet)
+            if not l1.passed(checks):  # P3.5: one regeneration with the failures fed back
+                report, prompt = generate(deps.llm, packet, feedback=l1.feedback(checks))
+                checks = deps.verify(report, packet)
     except GeneratorError as e:
         record_share()
         _log(deps, f"⚠️ Report {day}: generation failed, nothing posted ({e}).")
@@ -112,6 +117,7 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
         late_at=clock.now() if late else None,
         newsletter_missing=None if has_anchor else ANCHOR_NEWSLETTER,
         simulated=ctx.mode == "simulated",
+        warning=None if l1.passed(checks) else l1.feedback(checks),
     )
     run_id = conn.execute(
         """INSERT INTO agent.runs (job_name, run_date, mode, prompt_version, model,
@@ -128,6 +134,7 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
             clock.now(),
         ),
     ).fetchone()[0]
+    l1.store_scores(conn, run_id, checks, clock.now())
     conn.commit()
     try:
         tag = "[SIM] " if ctx.mode == "simulated" else ""
@@ -139,6 +146,11 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
             f"{POST_ATTEMPTS} attempts: {e}",
         )
         raise
+    # P3.1/P3.2: ledger entries use the actual posting time (never earlier).
+    posted_at = clock.now()
+    record_recommendations(conn, run_id, report, packet, posted_at, prompt.version)
+    record_control(conn, packet, posted_at, ctx.mode, deps.cfg.policy.picks_per_period[1])
+    conn.commit()
     return run_id
 
 
