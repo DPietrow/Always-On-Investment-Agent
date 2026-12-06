@@ -1,6 +1,10 @@
 """P5.5: Task Scheduler XML for every job, the bot and recovery."""
 
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from agent.schedule import jobs as J
 from agent.schedule import tasks
@@ -59,3 +63,25 @@ def test_iso_duration():
     assert tasks._iso_duration(dt.timedelta(minutes=25)) == "PT25M"
     assert tasks._iso_duration(dt.timedelta(hours=4)) == "PT4H"
     assert tasks._iso_duration(dt.timedelta(hours=3, minutes=30)) == "PT3H30M"
+
+
+@pytest.mark.local
+@pytest.mark.skipif(sys.platform != "win32", reason="Task Scheduler is Windows-only")
+def test_task_scheduler_accepts_every_definition(tmp_path):
+    """Task Scheduler itself parses each XML (ITaskDefinition.XmlText) without registering."""
+    paths = tasks.export(REPO, tmp_path)
+    script = (
+        "$s = New-Object -ComObject Schedule.Service; $s.Connect(); "
+        "foreach ($f in Get-ChildItem '" + str(tmp_path) + "' -Filter *.xml) { "
+        "$x = (Get-Content $f.FullName -Raw -Encoding Unicode).Replace('__OWNER__', "
+        r"'WORKGROUP\owner'); $d = $s.NewTask(0); $d.XmlText = $x; "
+        "Write-Output ($f.BaseName + ' ' + $d.Principal.LogonType) }"
+    )
+    out = subprocess.run(  # noqa: S603 - fixed command
+        ["powershell", "-NoProfile", "-Command", script],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    assert len(out) == 2 * len(paths)
+    assert all(v == "1" for v in out[1::2])  # password logon: runs while logged off

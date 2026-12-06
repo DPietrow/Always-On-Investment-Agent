@@ -85,6 +85,9 @@ def build_parser() -> argparse.ArgumentParser:
     bk.add_argument("--target", choices=["live", "test"], default="live")
     bk.add_argument("--file", help="restore-drill: dump to restore (default: newest offsite)")
 
+    pg = sub.add_parser("ping", help="post a timestamped line to #log (wake test, P5.8)")
+    pg.add_argument("--note", default="ping", help="short label, e.g. wake-test")
+
     gl = sub.add_parser("golive", help="Phase 8: pre-publication scan and paper-trading status")
     gl.add_argument("what", choices=["scan", "status"])
 
@@ -565,6 +568,19 @@ def _cmd_backup(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_ping(args: argparse.Namespace) -> int:
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.outbox import discord_outbox
+
+    cfg = load_config()
+    now = SystemClock().now()
+    note = "".join(ch for ch in args.note if ch.isalnum() or ch in "-_ ")[:40]
+    discord_outbox(cfg).post("log", f"⏰ {note}: this PC ran a task at {now:%Y-%m-%d %H:%M:%S} ET")
+    print(f"posted to #log ({cfg.environment} channels)")
+    return 0
+
+
 def _cmd_golive(args: argparse.Namespace) -> int:
     import psycopg
 
@@ -915,6 +931,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "tasks": _cmd_tasks,
         "run": _cmd_run,
         "golive": _cmd_golive,
+        "ping": _cmd_ping,
         "portfolio": _cmd_portfolio,
         "backup": _cmd_backup,
         "index": _cmd_index,
