@@ -1,0 +1,216 @@
+"""Golden sets for retrieval and tagging (P1.11, gate H12).
+
+Exports go to the private data folder (``%USERPROFILE%\\.investment-agent\\labels``) because
+they contain real content; the owner fills in the label column, then ``agent eval retrieval``
+and ``agent eval tagging`` compute recall@8 and tagging precision.
+"""
+
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import random
+import re
+from collections.abc import Sequence
+from pathlib import Path
+
+import psycopg
+
+from agent.inbox.retrieval import search
+
+RETRIEVAL_FILE = "retrieval_candidates.csv"
+TAGGING_FILE = "tagging_sample.csv"
+QUERY_TEMPLATES = (
+    "What did {t} management say about demand and the outlook?",
+    "What are the main risk factors for {t}?",
+    "How are {t} margins and pricing trending?",
+)
+THEME_QUERIES = (
+    "Which companies benefit from data center electricity demand and grid power shortages?",
+    "Where is AI data center capital spending heading?",
+    "How are tariffs affecting costs and prices?",
+    "What are companies saying about consumer spending weakness?",
+    "Interest rate cuts and their effect on financing and valuations",
+)
+
+
+def golden_queries(conn: psycopg.Connection, n: int = 20) -> list[dict]:
+    """Ticker queries for watchlist names that have transcripts or filings, plus themes."""
+    covered = [
+        r[0]
+        for r in conn.execute(
+            """
+        SELECT t.ticker FROM text.doc_tickers t JOIN text.documents d USING (doc_id)
+        WHERE d.doc_type IN ('transcript', '10-K', '10-Q') AND t.relevance >= 1.0
+        GROUP BY t.ticker ORDER BY count(*) DESC, t.ticker
+        """
+        )
+    ]
+    queries = [{"query": q, "tickers": None} for q in THEME_QUERIES]
+    i = 0
+    while len(queries) < n and covered:
+        t = covered[i % len(covered)]
+        template = QUERY_TEMPLATES[(i // len(covered)) % len(QUERY_TEMPLATES)]
+        queries.append({"query": template.format(t=t), "tickers": [t]})
+        i += 1
+        if i > 10 * n:
+            break
+    return queries[:n]
+
+
+def export_retrieval_candidates(
+    conn, embedder, as_of: dt.datetime, out_dir: Path, n_queries: int = 20, per_query: int = 20
+) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / RETRIEVAL_FILE
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(
+            [
+                "query_id",
+                "query",
+                "tickers",
+                "rank",
+                "chunk_id",
+                "header",
+                "snippet",
+                "relevant (y/n)",
+            ]
+        )
+        for qi, q in enumerate(golden_queries(conn, n_queries)):
+            hits = search(
+                conn,
+                q["query"],
+                embedder.embed_query(q["query"]),
+                as_of,
+                q["tickers"],
+                k=per_query,
+                pool=max(per_query * 3, 50),
+            )
+            for rank, h in enumerate(hits, 1):
+                snippet = re.sub(r"\s+", " ", h.body)[:400]
+                w.writerow(
+                    [
+                        qi,
+                        q["query"],
+                        ",".join(q["tickers"] or []),
+                        rank,
+                        h.chunk_id,
+                        h.header,
+                        snippet,
+                        "",
+                    ]
+                )
+    return path
+
+
+def export_tagging_sample(conn, out_dir: Path, n: int = 100, seed: int = 7) -> Path:
+    """Random sample of tagged (document, ticker) pairs with a snippet around the mention."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rows = conn.execute(
+        """
+        SELECT d.doc_id, d.doc_type, d.title, t.ticker, t.relevance, s.name,
+               string_agg(c.body, ' ' ORDER BY c.seq) AS body
+        FROM text.doc_tickers t
+        JOIN text.documents d USING (doc_id)
+        JOIN text.chunks c USING (doc_id)
+        LEFT JOIN core.securities s ON s.ticker = t.ticker
+        WHERE d.doc_type IN ('newsletter', 'news', 'transcript')
+        GROUP BY d.doc_id, d.doc_type, d.title, t.ticker, t.relevance, s.name
+        """
+    ).fetchall()
+    rng = random.Random(seed)  # noqa: S311 - reproducible sampling, not security
+    sample = rng.sample(rows, min(n, len(rows)))
+    path = out_dir / TAGGING_FILE
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(
+            [
+                "doc_id",
+                "doc_type",
+                "title",
+                "ticker",
+                "company",
+                "method",
+                "snippet",
+                "correct (y/n)",
+            ]
+        )
+        for doc_id, doc_type, title, ticker, rel, name, body in sample:
+            w.writerow(
+                [
+                    doc_id,
+                    doc_type,
+                    title,
+                    ticker,
+                    name or "",
+                    _method(rel),
+                    _snippet(body or "", ticker, name),
+                    "",
+                ]
+            )
+    return path
+
+
+def _method(relevance: float) -> str:
+    return {1.0: "source/strong", 0.9: "name", 0.8: "bare ticker", 0.7: "llm"}.get(
+        round(float(relevance), 1), str(relevance)
+    )
+
+
+def _snippet(body: str, ticker: str, name: str | None, width: int = 200) -> str:
+    text = re.sub(r"\s+", " ", body)
+    needles = [ticker] + ([name.split()[0]] if name else [])
+    for needle in needles:
+        m = re.search(rf"\b{re.escape(needle)}\b", text, re.I)
+        if m:
+            return text[max(0, m.start() - width) : m.end() + width]
+    return text[: 2 * width]
+
+
+# ------------------------------------------------------------------------ metrics
+
+
+def _yes(v: str) -> bool:
+    return v.strip().lower() in ("y", "yes", "1", "true", "x")
+
+
+def recall_at_k(conn, embedder, as_of: dt.datetime, labels: Path, k: int = 8) -> float:
+    by_query: dict[str, dict] = {}
+    with labels.open(encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            q = by_query.setdefault(row["query"], {"tickers": row["tickers"], "relevant": set()})
+            if _yes(row["relevant (y/n)"]):
+                q["relevant"].add(int(row["chunk_id"]))
+    found = total = 0
+    for query, q in by_query.items():
+        if not q["relevant"]:
+            continue
+        tickers = q["tickers"].split(",") if q["tickers"] else None
+        top = {
+            h.chunk_id
+            for h in search(conn, query, embedder.embed_query(query), as_of, tickers, k=k)
+        }
+        found += len(q["relevant"] & top)
+        total += len(q["relevant"])
+    if total == 0:
+        raise ValueError("no relevant chunks labeled")
+    return found / total
+
+
+def tagging_precision(labels: Path) -> tuple[float, int]:
+    with labels.open(encoding="utf-8") as fh:
+        marks = [r["correct (y/n)"] for r in csv.DictReader(fh) if r["correct (y/n)"].strip()]
+    if not marks:
+        raise ValueError("no tagging labels filled in")
+    return sum(_yes(m) for m in marks) / len(marks), len(marks)
+
+
+def labels_dir() -> Path:
+    from agent.config import agent_home
+
+    return agent_home() / "labels"
+
+
+def write_queries_preview(queries: Sequence[dict]) -> str:
+    return "\n".join(f"{i}: {q['query']}" for i, q in enumerate(queries))

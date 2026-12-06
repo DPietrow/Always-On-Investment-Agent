@@ -39,6 +39,10 @@ def build_parser() -> argparse.ArgumentParser:
     idx.add_argument("--limit", type=int, default=500)
     idx.add_argument("--no-llm", action="store_true", help="rules-only tagging (no Haiku calls)")
 
+    ev = sub.add_parser("eval", help="golden sets and metrics")
+    ev.add_argument("what", choices=["golden-export", "retrieval", "tagging"])
+    ev.add_argument("--target", choices=["test", "live"], default="live")
+
     auth = sub.add_parser("auth", help="one-time OAuth consent flows")
     auth.add_argument("service", choices=["gmail"])
 
@@ -138,6 +142,31 @@ def _cmd_index(args: argparse.Namespace) -> int:
         f"tags={stats.tagged}{cost}" + (f" error={result.error}" if result.error else "")
     )
     return 0 if result.status == "success" else 1
+
+
+def _cmd_eval(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.evals import golden
+    from agent.inbox.embed import Embedder
+
+    out = golden.labels_dir()
+    as_of = SystemClock().now()
+    if args.what == "tagging":
+        precision, n = golden.tagging_precision(out / golden.TAGGING_FILE)
+        print(f"tagging precision {precision:.3f} on {n} labels (target >= 0.95)")
+        return 0 if precision >= 0.95 else 1
+    with psycopg.connect(db.owner_dsn(args.target)) as conn:
+        if args.what == "golden-export":
+            r = golden.export_retrieval_candidates(conn, Embedder(), as_of, out)
+            t = golden.export_tagging_sample(conn, out)
+            print(f"wrote {r} and {t} (fill in the last column, then run agent eval ...)")
+            return 0
+        recall = golden.recall_at_k(conn, Embedder(), as_of, out / golden.RETRIEVAL_FILE)
+    print(f"retrieval recall@8 {recall:.3f} (target >= 0.80)")
+    return 0 if recall >= 0.80 else 1
 
 
 def _cmd_auth(args: argparse.Namespace) -> int:
@@ -259,6 +288,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "contract": _cmd_contract,
         "auth": _cmd_auth,
         "index": _cmd_index,
+        "eval": _cmd_eval,
     }
     return handlers[args.command](args)
 
