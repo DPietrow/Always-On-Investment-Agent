@@ -4,8 +4,8 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 
 ## Current state
 - **Phase:** 0 (branch `build/phase-0`)
-- **Current task:** P0.1 Repo scaffold
-- **Last green commit:** phase 0: none yet
+- **Current task:** P0.2 Secret hygiene and CI (next)
+- **Last green commit:** phase 0: c8e345f (P0.1)
 
 ## Environment (checked 2026-12-05)
 - Postgres: **PG 17 on port 5434** (owner decision 2026-12-05; only instance with pgvector). PG 16 (5433) and PG 18 (5432) also run on this PC and are not used.
@@ -32,7 +32,7 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 
 ## Assumptions
 - `docs/investment-agent-project-plan.md` renamed to `docs/PROJECT_PLAN.md` (BUILD_PLAN references that path) rather than copied, to keep a single source of truth.
-- Gate-free Phase 0 tasks (P0.1–P0.4, P0.8) proceed while H2/H3 are pending (owner-approved plan, 2026-12-05).
+- Gate-free Phase 0 tasks (P0.1â€“P0.4, P0.8) proceed while H2/H3 are pending (owner-approved plan, 2026-12-05).
 
 ## Live LLM spend
 | Phase | Spend (USD) |
@@ -41,3 +41,4 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 
 ## Log
 - 2026-12-05 P0.1 started.
+- 2026-12-05 P0.1 done (c8e345f): uv sync, ruff check, ruff format --check, pytest (2 passed) all green. Added .gitattributes (LF; CRLF for .ps1/.xml) for consistent line endings with Linux CI.
