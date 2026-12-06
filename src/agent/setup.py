@@ -21,7 +21,14 @@ from agent.inbox.embed import EMBED_MODEL
 from agent.secrets import get_secret, has_secret, set_secret
 
 DATA_DIRS = ("secrets", "imports", "reports", "logs", "backups")
-JOB_ROLES = ("ingest_writer", "broker_sync", "agent_reader", "evaluator")
+JOB_ROLES = (
+    "ingest_writer",
+    "broker_sync",
+    "agent_reader",
+    "evaluator",
+    "scheduler",
+    "backup",
+)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 

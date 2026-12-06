@@ -294,3 +294,16 @@ def test_agent_reader_may_only_propose_memory(conn):
 @pytest.mark.parametrize("role", ROLES)
 def test_no_role_can_create_tables(conn, role):
     _denied(conn, role, "CREATE TABLE core.sneaky (x int)")
+
+
+def test_only_backup_reads_all_data(conn):
+    members = {
+        r
+        for (r,) in conn.execute(
+            "SELECT m.rolname FROM pg_auth_members a JOIN pg_roles g ON g.oid = a.roleid"
+            " JOIN pg_roles m ON m.oid = a.member WHERE g.rolname = 'pg_read_all_data'"
+            " AND NOT m.rolsuper"
+        )
+    }
+    assert members <= {"backup", "agent_owner"}
+    assert "backup" in members
