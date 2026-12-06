@@ -171,3 +171,4 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - NEXT: P7.2 live seeded-pattern simulation (`agent eval judge`, ~$0.2), P7.3 replay + regression rule, P7.4 approval flow (H17), P7.5 calibration + scoreboard.
   - Stopped at 09:31 ET: the owner's 8-hour authorization (push at will; work beyond Phase 0) expired at 08:50 ET.
   - Full suite: 685 passed.
+- 2026-12-06 ~09:35 ET: owner authorized autonomous mode until the build is complete. Offsite backups moved to C:\Backups (config.yaml; offsite copy + restore drill pass there). P7.2 judge sim 62cd6e6: PASS ($0.04). P7.3 replay + regression rule (tests: worse blocked, better passes). Running live Batch API replays on agent_sim_test (worse-prompt and v2->v4), ~$3, long-running.

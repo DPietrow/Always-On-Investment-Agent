@@ -60,9 +60,23 @@ def build_parser() -> argparse.ArgumentParser:
     ev = sub.add_parser("eval", help="golden sets and metrics")
     ev.add_argument(
         "what",
-        choices=["golden-export", "retrieval", "tagging", "injection", "conversation", "judge"],
+        choices=[
+            "golden-export",
+            "retrieval",
+            "tagging",
+            "injection",
+            "conversation",
+            "judge",
+            "replay",
+        ],
     )
     ev.add_argument("--only", help="conversation: run scenarios whose name contains this")
+    ev.add_argument("--db", help="replay: database with stored runs (default: live)")
+    ev.add_argument("--current-ref", help="replay: git ref of the current generator prompt")
+    ev.add_argument("--candidate", type=Path, help="replay: proposed generator prompt file")
+    ev.add_argument("--dimension", default="numbers", help="replay: target dimension")
+    ev.add_argument("--n", type=int, default=30, help="replay: stored runs to replay")
+    ev.add_argument("--rebaseline", action="store_true", help="replay: regenerate the baseline")
     ev.add_argument("--target", choices=["test", "live"], default="live")
 
     bk = sub.add_parser("backup", help="nightly dump, offsite copy, restore drill (P5.4)")
@@ -263,6 +277,68 @@ def _cmd_gaps(args: argparse.Namespace) -> int:
     return 1 if pg or fg or missing_avail else 0
 
 
+def _prompt_at(ref: str | None, path: Path | None = None):
+    """Generator prompt from a git ref (``git show ref:prompts/generator.md``) or a file."""
+    import subprocess
+    import tempfile
+
+    from agent.llm import load_prompt
+
+    if path is not None:
+        return load_prompt(path.stem, path.parent)
+    if not ref:
+        return load_prompt("generator")
+    text = subprocess.run(  # noqa: S603 - fixed argument list, no shell
+        ["git", "show", f"{ref}:prompts/generator.md"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+        encoding="utf-8",
+    ).stdout
+    d = Path(tempfile.mkdtemp())
+    (d / "generator.md").write_text(text, encoding="utf-8")
+    return load_prompt("generator", d)
+
+
+def _replay_cmd(args: argparse.Namespace) -> int:
+    import json
+
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.evals import replay
+    from agent.llm import AnthropicLLM, LLMClient
+
+    cfg = load_config()
+    dsn = (
+        make_conninfo(db.owner_dsn("test", cfg), dbname=args.db)
+        if args.db
+        else db.role_dsn("evaluator", "live", cfg)
+    )
+    current = _prompt_at(args.current_ref)
+    candidate = _prompt_at(None, args.candidate) if args.candidate else _prompt_at(None)
+    llm = LLMClient(AnthropicLLM(), "replay", False, cfg.llm.monthly_budget_usd)
+    with psycopg.connect(dsn) as conn:
+        v = replay.replay(
+            conn,
+            current,
+            candidate,
+            args.dimension,
+            replay.batched(llm, SystemClock()),
+            args.n,
+            args.rebaseline,
+        )
+    print(json.dumps(v.summary(), indent=1))
+    print(
+        f"replay {current.version} -> {candidate.version}: "
+        f"{'PASS' if v.passed else 'BLOCKED'}; cost ${llm.usage['cost_usd']:.3f}"
+    )
+    return 0 if v.passed else 1
+
+
 def _judge_sim() -> int:
     """P7.2: seeded-pattern simulation with the live Opus judge (scratch *_test database)."""
     from agent.config import load_config
@@ -351,6 +427,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         return _conversation_suite(args.only)
     if args.what == "judge":
         return _judge_sim()
+    if args.what == "replay":
+        return _replay_cmd(args)
     out = golden.labels_dir()
     as_of = SystemClock().now()
     if args.what == "tagging":
