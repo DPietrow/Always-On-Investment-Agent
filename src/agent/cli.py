@@ -343,7 +343,7 @@ def _replay_cmd(args: argparse.Namespace) -> int:
     return 0 if v.passed else 1
 
 
-TEST_TAG = "[TEST: baseline = stored scores of the simulated generator-v2 runs] "
+TEST_TAG = "[TEST: replay baseline = seeded runs with invented numbers] "
 
 
 def _gate_e2e() -> int:
@@ -379,7 +379,10 @@ def _gate_e2e() -> int:
         ).fetchone()
     tmp = Path(tempfile.mkdtemp())
     (tmp / "generator.md").write_text(meta["new_text"], encoding="utf-8")
-    replay_dsn = make_conninfo(db.owner_dsn("test", cfg), dbname="agent_sim_test")
+    from agent.evals import gate_fixture
+
+    replay_dsn = make_conninfo(db.owner_dsn("test", cfg), dbname=gate_fixture.DB)
+    gate_fixture.build(replay_dsn)
     with psycopg.connect(replay_dsn) as c:
         verdict = replay.replay(
             c,
