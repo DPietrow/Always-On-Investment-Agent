@@ -26,6 +26,8 @@ def build_parser() -> argparse.ArgumentParser:
     mig.add_argument("--target", choices=["test", "live"], default="test")
     mig.add_argument("--create", action="store_true", help="create the database if missing")
 
+    sub.add_parser("setup", help="idempotent machine setup (folders, config, DBs, roles, model)")
+
     sim = sub.add_parser("sim", help="simulations against the test database")
     sim_sub = sim.add_subparsers(dest="sim_command", metavar="<action>", required=True)
     sim_run = sim_sub.add_parser("run", help="drive the job schedule with a simulated clock")
@@ -39,6 +41,25 @@ def _date(text: str):
     import datetime as dt
 
     return dt.date.fromisoformat(text)
+
+
+def _cmd_setup(args: argparse.Namespace) -> int:
+    from agent.config import ConfigError
+    from agent.secrets import MissingSecret
+    from agent.setup import SetupIncomplete, run_setup
+
+    try:
+        report = run_setup()
+    except (SetupIncomplete, ConfigError, MissingSecret) as e:
+        print(f"setup needs attention: {e}")
+        return 1
+    if report.changes:
+        print("setup made changes:")
+        for change in report.changes:
+            print(f"  - {change}")
+    else:
+        print("setup: no changes (everything already in place)")
+    return 0
 
 
 def _cmd_sim(args: argparse.Namespace) -> int:
@@ -106,7 +127,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
-    handlers = {"secrets": _cmd_secrets, "migrate": _cmd_migrate, "sim": _cmd_sim}
+    handlers = {
+        "secrets": _cmd_secrets,
+        "migrate": _cmd_migrate,
+        "sim": _cmd_sim,
+        "setup": _cmd_setup,
+    }
     return handlers[args.command](args)
 
 
