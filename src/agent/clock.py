@@ -27,6 +27,10 @@ class Clock(Protocol):
         """Current calendar date in US/Eastern."""
         ...
 
+    def sleep(self, seconds: float) -> None:
+        """Wait (real clock) or advance time (simulated clock)."""
+        ...
+
 
 class SystemClock:
     """Real wall-clock time."""
@@ -36,6 +40,12 @@ class SystemClock:
 
     def today(self) -> _dt.date:
         return self.now().date()
+
+    def sleep(self, seconds: float) -> None:
+        import time
+
+        if seconds > 0:
+            time.sleep(seconds)
 
 
 class SimClock:
@@ -62,6 +72,10 @@ class SimClock:
             raise ValueError("SimClock.advance needs a non-negative delta")
         self._now = self._now + delta
         return self._now
+
+    def sleep(self, seconds: float) -> None:
+        if seconds > 0:
+            self.advance(_dt.timedelta(seconds=seconds))
 
 
 def _require_aware(when: _dt.datetime) -> _dt.datetime:
