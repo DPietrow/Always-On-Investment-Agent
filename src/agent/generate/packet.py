@@ -23,7 +23,7 @@ from agent.generate.screen import ScreenResult, screen
 from agent.inbox.retrieval import search
 from agent.schedule import calendar as cal
 
-PACKET_VERSION = 2  # v2: portfolio checks (weights only) per candidate
+PACKET_VERSION = 3  # v2: portfolio checks (weights only); v3: independent_sources, pick_eligible
 MAX_CANDIDATES = 8
 MAX_EXCERPTS = 8
 EXCERPT_CHARS = 900
@@ -285,6 +285,8 @@ def build_packet(
     passed = [r for r in results if r.passed][:MAX_CANDIDATES]
     candidates = []
     for r in passed:
+        excerpts = excerpts_for(conn, embedder, r, as_of)
+        sources = len({e["cluster_id"] for e in excerpts})
         candidates.append(
             {
                 "ticker": r.ticker,
@@ -293,7 +295,10 @@ def build_packet(
                 "metrics": asdict(r.metrics),
                 "score": r.score,
                 "signals": r.signals,
-                "excerpts": excerpts_for(conn, embedder, r, as_of),
+                "excerpts": excerpts,
+                # a pick needs >= 2 independent sources (clusters); computed here, not by the LLM
+                "independent_sources": sources,
+                "pick_eligible": sources >= 2,
                 # weights in the taxable account after a typical-size pick (never dollars)
                 "position": checks_by_ticker[r.ticker].for_packet()
                 if r.ticker in checks_by_ticker

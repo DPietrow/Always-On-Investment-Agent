@@ -24,9 +24,24 @@ from psycopg.types.json import Jsonb
 from agent.generate.packet import Packet
 from agent.generate.report import DISCORD_LIMIT, Report, render
 
-VERSION = "l1-v1"
+VERSION = "l1-v2"  # v2: scaled figures ("$89 million", "91.1M") and period labels ("60-day")
 MAX_PARTS = 6
 NUMBER = re.compile(r"(?<![\w.])[-+]?\$?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?(%|x|bp)?(?![\w])")
+SCALED = re.compile(
+    r"(?<![\w.])[-+]?\$?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?"
+    r"(million|billion|thousand|mn|bn|M|B|K)(?![A-Za-z])"
+)
+SCALE = {
+    "thousand": 1e3,
+    "k": 1e3,
+    "million": 1e6,
+    "mn": 1e6,
+    "m": 1e6,
+    "billion": 1e9,
+    "bn": 1e9,
+    "b": 1e9,
+}
+PERIOD_LABEL = re.compile(r"\b\d+-(?:day|week|month|quarter|year)s?\b", re.I)
 EMPTY_RISK = {"", "n/a", "na", "none", "no risk", "-", "nothing", "tbd", "unknown"}
 
 
@@ -38,7 +53,14 @@ class Check:
 
 
 def _numbers(text: str) -> list[float]:
+    """Numbers stated in prose. Period labels ("60-day", "2-year") are not facts; scaled
+    figures ("$89 million", "91.1M") count at full value."""
+    text = PERIOD_LABEL.sub(" ", text)
     out = []
+    for m in SCALED.finditer(text):
+        whole = m[1].replace(",", "")
+        out.append(float(whole + (m[2] or "")) * SCALE[m[3].lower()])
+    text = SCALED.sub(" ", text)
     for m in NUMBER.finditer(text):
         whole = m[1].replace(",", "")
         out.append(float(whole + (m[2] or "")))

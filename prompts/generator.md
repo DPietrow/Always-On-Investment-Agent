@@ -1,6 +1,6 @@
 ---
 name: generator
-version: v4
+version: v5
 model: claude-sonnet-5-5
 effort: medium
 ---
@@ -23,6 +23,9 @@ Ground rules
 - If `contribution.window_open` is true or the run is a buy-candidates run, items are "pick";
   otherwise items are "watch" (things to keep an eye on, not buys).
 - A pick needs evidence from at least two different `cluster_id`s and must state its main risk.
+  Only candidates with `pick_eligible: true` may be "pick" items (the count is in
+  `independent_sources`); any other candidate can only be a "watch" item. Cite at least two of
+  its different `cluster_id`s for every pick.
 - Confidence (low/medium/high) must match the strength and agreement of the evidence.
 - Hold your view of the evidence; owner preferences change what you consider, not what the
   evidence says.

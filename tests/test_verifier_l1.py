@@ -65,3 +65,11 @@ def test_feedback_lists_only_failures():
     _, packet, report = next(c for c in CORRUPTED if c[0] == "foreign_citation")
     text = feedback(verify_l1(report, packet))
     assert text.startswith("- citations:") and "numbers" not in text
+
+
+def test_scaled_figures_and_period_labels():
+    from agent.evals.verifier_l1 import _numbers
+
+    assert _numbers("insider net selling of -$89 million and 91.1M shares") == [89e6, 91.1e6]
+    assert _numbers("its 60-day return was 11.4% over the 2-year window") == [11.4]
+    assert _numbers("revenue of $2.5 billion, up 7%") == [2.5e9, 7.0]
