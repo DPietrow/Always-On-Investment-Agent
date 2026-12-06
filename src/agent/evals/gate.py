@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -240,9 +241,10 @@ def approve(
     repo: Path,
     worktree: Path,
     base_branch: str = "HEAD",
+    publish: Callable[[int, str, str], str] | None = None,
 ) -> str:
     """Bot side of ✅: approve (only if it passed the replay and still applies to the current
-    prompt) and commit. Returns the reply."""
+    prompt) and commit; then ``publish`` (open the PR, e-mail the owner). Returns the reply."""
     base = reader.execute("SELECT agent.open_proposal_base(%s)", (pid,)).fetchone()[0]
     if base is not None and base != current_prompt_sha(repo, worktree, base_branch):
         reader.execute("SELECT agent.supersede_proposal(%s, %s)", (pid, now))
@@ -262,8 +264,104 @@ def approve(
         applied = commit_approved(repo, worktree, pid, row[0], row[1], row[2], base_branch)
     except GateError as e:
         return f"Proposal #{pid} approved, but not committed: {e}"
-    return (
-        f"✅ Proposal #{pid} approved: generator {row[2]} committed locally on "
-        f"`{BRANCH}` ({applied.commit}). Push it when ready: `git push origin {BRANCH}`; "
-        "merging it into main makes it live."
+    head = (
+        f"✅ Proposal #{pid} approved: generator {row[2]} committed on `{BRANCH}` "
+        f"({applied.commit})."
     )
+    if publish is None:
+        return f"{head} Push it when ready: `git push origin {BRANCH}`; merging it makes it live."
+    return f"{head} {publish(pid, row[2], applied.commit)}"
+
+
+# ------------------------------------------------------------ pull request + notification
+
+
+def _current_branch(repo: Path) -> str:
+    return _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+
+
+def open_pr(
+    repo: Path, pid: int, version: str, commit: str, diagnosis: str, base: str | None = None
+) -> str:
+    """Push ``prompts/approved`` and open (or reuse) its pull request with the GitHub CLI.
+    Returns the PR URL. Base: ``base`` or the branch the repo has checked out."""
+    base = base or _current_branch(repo)
+    if base == BRANCH:
+        raise GateError(f"can't open a PR from {BRANCH} into itself")
+    _git(repo, "push", "origin", BRANCH)
+    title = f"Approved prompt: generator {version} (proposal #{pid})"
+    body = (
+        f"Approved by the owner with ✅ in #proposals after passing the replay regression "
+        f"rule.\n\n{diagnosis[:3000]}\n\nCommit {commit} on `{BRANCH}`; changes "
+        f"`{TARGET}` only. Merging makes it live."
+    )
+    try:
+        return (
+            _gh(
+                repo,
+                "pr",
+                "create",
+                "--base",
+                base,
+                "--head",
+                BRANCH,
+                "--title",
+                title,
+                "--body",
+                body,
+            )
+            .splitlines()[-1]
+            .strip()
+        )
+    except GateError as e:
+        if "already exists" not in str(e):
+            raise
+        return _gh(repo, "pr", "view", BRANCH, "--json", "url", "--jq", ".url").strip()
+
+
+def _gh(repo: Path, *args: str) -> str:
+    try:
+        res = subprocess.run(  # noqa: S603 - fixed argument lists, no shell
+            ["gh", *args],  # noqa: S607 - GitHub CLI from PATH
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            env=_full_path_env(),
+        )
+    except FileNotFoundError:
+        raise GateError("GitHub CLI (gh) is not installed") from None
+    if res.returncode != 0:
+        raise GateError(f"gh {args[0]} {args[1]} failed: {res.stderr.strip()[-300:]}")
+    return res.stdout
+
+
+def publisher(
+    repo: Path, diagnosis_of: Callable[[int], str], notify=None
+) -> Callable[[int, str, str], str]:
+    """After an approved commit: open the PR, then e-mail the owner that it's ready.
+    Either step failing leaves the commit in place and says what's missing."""
+
+    def publish(pid: int, version: str, commit: str) -> str:
+        try:
+            url = open_pr(repo, pid, version, commit, diagnosis_of(pid))
+        except GateError as e:
+            return (
+                f"PR not opened ({e}); push `{BRANCH}` and open it manually, or fix and "
+                "react ✅ again."
+            )
+        note = f"PR ready for review: {url}"
+        if notify is not None:
+            try:
+                notify(
+                    f"PR ready for review: generator {version} (proposal #{pid})",
+                    f"The approved prompt change is ready for review:\n{url}\n\n"
+                    f"Proposal #{pid}, commit {commit} on {BRANCH}.",
+                )
+                note += " (e-mailed you)"
+            except Exception as e:
+                note += f" (e-mail not sent: {str(e)[:150]})"
+        return note
+
+    return publish

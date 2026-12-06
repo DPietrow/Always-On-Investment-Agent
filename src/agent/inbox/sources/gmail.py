@@ -25,7 +25,10 @@ from agent.inbox.sources import Payload
 from agent.inbox.sources.timing import from_unix
 
 LABEL = "investments"
-SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
+SCOPES = [
+    "https://www.googleapis.com/auth/gmail.readonly",  # newsletters (label:investments)
+    "https://www.googleapis.com/auth/gmail.send",  # owner notifications (PR ready for review)
+]
 TOKEN_SECRET = "gmail-token"  # noqa: S105 - Credential Manager entry name, not a secret
 log = structlog.get_logger()
 

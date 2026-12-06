@@ -713,7 +713,18 @@ def _cmd_bot(args: argparse.Namespace) -> int:
     llm = LLMClient(AnthropicLLM(), "chat", False, cfg.llm.monthly_budget_usd)
 
     def factory(send):
-        return BotCore(cfg.discord.owner_user_id, reader, llm, SystemClock(), send, Embedder())
+        from agent.notify import send_email
+
+        return BotCore(
+            cfg.discord.owner_user_id,
+            reader,
+            llm,
+            SystemClock(),
+            send,
+            Embedder(),
+            publish=True,
+            notify=send_email,
+        )
 
     run_bot(cfg, factory, once=args.once)
     return 0

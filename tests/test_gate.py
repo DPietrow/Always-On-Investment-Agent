@@ -113,7 +113,7 @@ def test_owner_check_commits_on_branch_never_main(migrated_dsn, reader_dsn, repo
     assert bot.on_reaction(Reaction("9101", "✅", STRANGER)) is None  # owner only
     assert bot.on_reaction(Reaction("9102", "✅", OWNER)) == "not approved"  # failed replay
     assert bot.on_reaction(Reaction("9101", "✅", OWNER)) == "approved"
-    assert "committed locally on `prompts/approved`" in sent[-1]
+    assert "committed on `prompts/approved`" in sent[-1]
     assert bot.on_reaction(Reaction("9101", "✅", OWNER)) == "not approved"  # once only
     wt = tmp_path / "wt"
     assert (wt / "prompts" / "generator.md").read_text(encoding="utf-8") == NEW
@@ -237,7 +237,7 @@ def test_failed_commit_is_retried_on_next_check(
     bot.on_reaction(Reaction("9401", "✅", OWNER))
     assert "approved, but not committed" in sent[-1]
     assert bot.on_reaction(Reaction("9401", "✅", OWNER)) == "approved"  # retried
-    assert "committed locally" in sent[-1] and gate.committed(repo, pid)
+    assert "committed on" in sent[-1] and gate.committed(repo, pid)
     assert bot.on_reaction(Reaction("9401", "✅", OWNER)) == "not approved"  # done: no repeat
 
 
@@ -267,3 +267,40 @@ def test_replayed_check_on_decided_proposal_is_silent(migrated_dsn, reader_dsn, 
     assert sent == []  # startup catch-up doesn't repeat "can't be approved"
     bot.on_reaction(Reaction("9601", "✅", OWNER))
     assert "can't be approved" in sent[-1]  # a live ✅ still gets an answer
+
+
+@pytest.mark.db
+def test_check_commits_opens_pr_and_emails(migrated_dsn, reader_dsn, repo, tmp_path, monkeypatch):
+    with psycopg.connect(migrated_dsn) as c:
+        c.execute("TRUNCATE agent.change_proposals, agent.messages CASCADE")
+        pid = _proposal(c, PASS)
+        c.execute(
+            "INSERT INTO agent.messages (discord_id, channel_id, author, body, sent_at)"
+            " VALUES ('9701', '100000000000000023', 'agent', %s, %s)",
+            (f"**Change proposal** [proposal #{pid}] computed numbers", NOW),
+        )
+        c.commit()
+    prs, mails, sent = [], [], []
+
+    def fake_pr(repo_, p, version, commit, diagnosis, base=None):
+        prs.append((p, version, diagnosis))
+        return "https://github.com/DPietrow/Always-On-Investment-Agent/pull/9"
+
+    monkeypatch.setattr(gate, "open_pr", fake_pr)
+    bot = BotCore(
+        OWNER,
+        reader_dsn,
+        LLMClient(None, "chat", True, 45.0),
+        SimClock(NOW),
+        lambda where, text: sent.append(text) or "9702",
+        None,
+        gate_repo=repo,
+        gate_worktree=tmp_path / "wt",
+        publish=True,
+        notify=lambda s, b: mails.append((s, b)),
+    )
+    assert bot.on_reaction(Reaction("9701", "✅", OWNER)) == "approved"
+    assert prs == [(pid, "v5", f"**Change proposal** [proposal #{pid}] computed numbers")]
+    pr = "https://github.com/DPietrow/Always-On-Investment-Agent/pull/9"
+    assert f"PR ready for review: {pr} (e-mailed you)" in sent[-1]
+    assert "pull/9" in mails[0][1]

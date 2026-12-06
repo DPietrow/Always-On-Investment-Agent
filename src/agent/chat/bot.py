@@ -61,6 +61,8 @@ class BotCore:
         embedder=None,
         gate_repo: Path | None = None,
         gate_worktree: Path | None = None,
+        publish: bool = False,
+        notify=None,
     ) -> None:
         self.owner_id, self.reader_dsn, self.llm, self.clock = owner_id, reader_dsn, llm, clock
         self.send, self.embedder = send, embedder
@@ -69,6 +71,8 @@ class BotCore:
         self.gate_worktree = gate_worktree or (
             Path.home() / ".investment-agent" / "prompts-worktree"
         )
+        # after an approved commit: push + open the PR, then e-mail the owner (notify)
+        self.publish, self.notify = publish, notify
 
     # -- storage ---------------------------------------------------------------------------
 
@@ -175,6 +179,16 @@ class BotCore:
             sent = self.send(where, sanitize(chunk))
             self._store(conn, sent, channel_id, thread_id, run_id, "agent", chunk, self.clock.now())
 
+    def _proposal_text(self, pid: int) -> str:
+        """The proposal's #proposals post (diagnosis and replay), for the PR description."""
+        with psycopg.connect(self.reader_dsn) as conn:
+            row = conn.execute(
+                "SELECT body FROM agent.messages WHERE author = 'agent' AND body LIKE %s"
+                " ORDER BY msg_id LIMIT 1",
+                (f"%[proposal #{pid}]%",),
+            ).fetchone()
+        return row[0] if row else f"Proposal #{pid}"
+
     def on_reaction(self, r: Reaction, replay: bool = False) -> str | None:
         """``replay``: a ✅ seen again during startup catch-up; outcomes that change nothing
         (already decided) are not announced again."""
@@ -193,8 +207,18 @@ class BotCore:
             retire_id = memory.retire_from_message(body)
             proposal = gate.proposal_from_message(body)
             if r.emoji == CONFIRM and proposal is not None:
+                pub = (
+                    gate.publisher(self.gate_repo, self._proposal_text, self.notify)
+                    if self.publish
+                    else None
+                )
                 reply = gate.approve(
-                    conn, proposal, self.clock.now(), self.gate_repo, self.gate_worktree
+                    conn,
+                    proposal,
+                    self.clock.now(),
+                    self.gate_repo,
+                    self.gate_worktree,
+                    publish=pub,
                 )
                 row = conn.execute(
                     "SELECT channel_id, thread_id FROM agent.messages WHERE discord_id = %s",
