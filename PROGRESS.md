@@ -92,3 +92,38 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - MANUAL retrieval recall@8 >= 0.80: needs owner labels (H12)
   - PASS gitleaks full history
 - 2026-12-06 04:45-04:52 ET. P2.6 sim run: 25/25 reports posted to #test-daily-report ($0.51). But 20/25 failed the L1 numbers check (posted with the warning banner), and there were 0 picks. Causes: the sim DB had too little price history for beta (fixed: a full Tiingo fetch now loads 2 years before the start date), and the generator computed its own numbers (fixed: generator v3, and L1 now compares magnitudes) in 714b072. The sim must be rerun on a DB backfilled with the lookback. P4.1 `agent bot` command cdf5851 (live --once connect to Warroom OK). P4.6 suite 813b19a: first full live run 29/32 ($0.39). Fixes in ce024c8: sector words map to SIC ranges, chat prompt v2, grader verdict parsing. All 3 failing scenarios were rerun singly; 2 now pass, and the third (pushback-new-evidence) failed only on grader output parsing, which is fixed. P4 exit suite 4f73654. build/phase-4 pushed. Phase 5 started on build/phase-5: P5.1 slots + scheduler/backup roles (migration 0013, wip), P5.3 1410197.
+- 2026-12-06 05:06 ET `agent verify phase 5`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS six outage simulations + concurrency test
+  - PASS slots, /away, missing-report check, runner, task XML
+  - PASS task XML exports and validates
+  - FAIL restore drill: newest offsite backup (live): restore drill from agent-20261206-0457.dump.enc: FAIL {'agent.job_runs': (13, 8), 'agent.schedule_slots': (57, 0), 'agent.signals': (18, 0), 'core.macro_obs': (
+  - MANUAL tasks registered under the owner's account (P5.6): owner step (H16, S4)
+  - MANUAL real-hardware wake + recovery on resume (P5.8): owner step (H16)
+  - PASS gitleaks full history
+- 2026-12-06 05:10 ET `agent verify phase 5`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS six outage simulations + concurrency test
+  - PASS slots, /away, missing-report check, runner, task XML
+  - PASS task XML exports and validates
+  - PASS restore drill: newest offsite backup (live)
+  - MANUAL tasks registered under the owner's account (P5.6): owner step (H16, S4)
+  - MANUAL real-hardware wake + recovery on resume (P5.8): owner step (H16)
+  - PASS gitleaks full history
+- 2026-12-06 04:52-05:10 ET Phase 5 on build/phase-5:
+  - P5.1 53381f4: schedule slots; scheduler and backup roles (migration 0013).
+  - P5.2 1b2e7e6: recovery and welcome-back digest.
+  - P5.3 1410197: /away and the 9:15 missing-report check.
+  - P5.4 7e702b2 + 34b336e: backups.
+    - Dumps run as the `backup` role via SET ROLE pg_read_all_data (NOINHERIT). Migration 0014 adds an RLS read policy so memory_items rows get dumped.
+    - Dump-time row-count manifest. Offsite copy is chunked AES-256-GCM to G:\My Drive\Backups (8 kept). Local retention is 14 days.
+    - Live restore drill passed.
+  - P5.5 c8416a0 + 359d822: Task Scheduler XML for 13 jobs + bot + recover. `agent tasks list/export`. `agent run <job>` production dispatcher with per-job least-privilege roles.
+    - Report L1 scores are written through the evaluator role, because agent_reader may not write verifier_scores.
+    - Live smoke runs OK: maintenance as scheduler (57 slots + dump), ingest-morning as ingest_writer, missing-report-check.
+  - P5.7 5a1f2e1: 6 outage sims + concurrency test.
+  - `agent verify phase 5`: 7 pass / 0 fail / 2 manual (H16: task registration P5.6 and the wake test P5.8 need the owner's Windows password and S4 approval).
+  - Assumption: the official Task Scheduler XSD isn't shipped with Windows, so XML gets structural validation; registration (H16) is the final check.
+  - setup now generates pg-scheduler and pg-backup passwords in Credential Manager. Migrations 0013/0014 are applied to live `agent` and test.
