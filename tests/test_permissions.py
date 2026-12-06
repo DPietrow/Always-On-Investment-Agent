@@ -46,6 +46,7 @@ AGENT = [
     "agent.away_periods",
     "agent.packets",
     "agent.trade_claims",
+    "agent.shadow_outcomes",
 ]
 ALL_TABLES = ["raw.documents", *CORE, *TEXT, *AGENT]
 
@@ -92,10 +93,12 @@ EXPECTED: dict[str, dict[str, set[str]]] = {
         "core.prices_daily": R,
         "core.broker_txns": R,  # P6.6 adoption labels
         "core.broker_positions": R,
+        "core.company_profile": R,  # P7.1 sector benchmark per pick
         **{t: R for t in AGENT},
         "agent.verifier_scores": RI,
         "agent.adoption": RI,
         "agent.outcomes": RIU,
+        "agent.shadow_outcomes": RI,
         "agent.change_proposals": RIU,
         **JOB_LOG,
     },

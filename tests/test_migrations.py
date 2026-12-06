@@ -24,6 +24,9 @@ EXPECTED = {
     "core.company_profile": "ticker sic sic_description sector_etf available_at",
     "core.listings": "ticker first_date source available_at",
     "agent.packets": "packet_hash run_date as_of body created_at",
+    "agent.shadow_outcomes": (
+        "run_id ticker horizon benchmark ticker_return benchmark_return excess measured_at"
+    ),
     "agent.trade_claims": (
         "claim_id source source_msg_id ticker side claimed_at status syncs_seen txn_id resolved_at"
     ),
