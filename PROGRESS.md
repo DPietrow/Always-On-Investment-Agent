@@ -347,3 +347,23 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - PASS gitleaks full history
 - Exit-run notes (2026-12-06): phase 1 backfill FAIL = Finnhub 429 from my concurrent BRK-B ingest (transient). Phase 2 thread FAIL = check bug: the H14 rating prompts are channel messages linked to the same sim runs; the check now asks per report (d8eaf23). Phase 1 recall FAIL = real: re-ranker recall varies by run and the corpus changed (65 new Finnhub docs). Re-measured: low effort 0.702/0.723/0.734 (mean 0.72), medium 0.691/0.745/0.745 (0.727), 900-char passages 0.705, 3-vote combined 0.734/0.713. Three improvement attempts made no difference; the earlier 0.745-0.755 was a favourable sample. Bar decision back to the owner (S2/S3).
 - Finnhub: BRK-B returns no news; queries use BRK.B (finnhub_symbol), stored rows keep BRK-B. Tiingo hit its hourly limit; BRK-B prices arrive with the evening ingest.
+- 2026-12-06 17:44 ET `agent verify phase 2`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS 20+ simulated report days, within limits, with threads
+  - PASS failure paths (newsletter missing, Discord error, generator error)
+  - PASS golden render tests
+  - MANUAL one live 8:30 Task Scheduler trigger in the test channel: needs scheduled-task registration (P5.6, owner gate H16 / S4)
+  - PASS gitleaks full history
+- 2026-12-06 17:54 ET `agent verify phase 1`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS fault injection + dedupe + watermark tests
+  - FAIL live contract tests: tiingo-prices: RetryableHTTPError: tiingo-prices: HTTP 429 from https://api.tiingo.com/tiingo/daily/SPY/prices
+  - FAIL backfill 20+ trading days: {'tiingo-prices': 'failed: RetryableHTTPError: tiingo-prices: HTTP 429 from https://api.tiingo.com/tiingo/daily/SPY/prices'} 27 trading days; docs=1077 chunks=1
+  - FAIL zero gaps (prices + daily FRED): {'SPY': 27, 'QQQ': 27, 'XLK': 27, 'SMH': 27, 'XLB': 27, 'XLC': 27, 'XLE': 27, 'XLF': 27, 'XLI': 27, 'XLP': 27, 'XLRE': 27, 'XLU': 27, 'XLV': 27, 'XLY': 27, 'AAP
+  - PASS 100% rows have available_at
+  - PASS idempotent rerun adds zero rows
+  - PASS tagging precision >= 0.95
+  - FAIL retrieval recall@8 >= 0.74: 0.734 with the re-ranker (hybrid alone 0.638); owner set the bar at 0.74 (H12, 2026-12-06)
+  - PASS gitleaks full history
