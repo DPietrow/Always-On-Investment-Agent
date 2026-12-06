@@ -63,6 +63,9 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--only", help="conversation: run scenarios whose name contains this")
     ev.add_argument("--target", choices=["test", "live"], default="live")
 
+    bot = sub.add_parser("bot", help="run the Discord gateway bot (owner-only)")
+    bot.add_argument("--once", action="store_true", help="connect, catch up, report, exit")
+
     auth = sub.add_parser("auth", help="one-time OAuth consent flows")
     auth.add_argument("service", choices=["gmail"])
 
@@ -328,6 +331,26 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     return 0 if recall >= 0.80 else 1
 
 
+def _cmd_bot(args: argparse.Namespace) -> int:
+    from agent import db
+    from agent.chat.bot import BotCore, run_bot
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.inbox.embed import Embedder
+    from agent.llm import AnthropicLLM, LLMClient
+
+    cfg = load_config()
+    target = "live" if cfg.environment == "live" else "test"
+    reader = db.role_dsn("agent_reader", target, cfg)
+    llm = LLMClient(AnthropicLLM(), "chat", False, cfg.llm.monthly_budget_usd)
+
+    def factory(send):
+        return BotCore(cfg.discord.owner_user_id, reader, llm, SystemClock(), send, Embedder())
+
+    run_bot(cfg, factory, once=args.once)
+    return 0
+
+
 def _cmd_auth(args: argparse.Namespace) -> int:
     from agent.config import agent_home
     from agent.inbox.sources.gmail import authorize
@@ -497,6 +520,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "ingest": _cmd_ingest,
         "contract": _cmd_contract,
         "auth": _cmd_auth,
+        "bot": _cmd_bot,
         "index": _cmd_index,
         "eval": _cmd_eval,
         "backfill": _cmd_backfill,
