@@ -202,7 +202,47 @@ def _buy_candidates(rt: Runtime, ctx: JobContext) -> None:
     ctx.extra["run_id"] = run_report(ctx, deps, kind="buy-candidates")
 
 
+def _judge_weekly(rt: Runtime, ctx: JobContext) -> None:
+    """P7.2-P7.4: judge -> replay (Batch API) -> #proposals (owner ✅ approves in the bot)."""
+    from agent.evals import gate, judge, replay
+    from agent.llm import AnthropicLLM, LLMClient, load_prompt
+
+    llm = LLMClient(AnthropicLLM(), "judge-weekly", False, rt.cfg.llm.monthly_budget_usd)
+    pid, prop, note = judge.run_judge(ctx.conn, llm, rt.clock.now())
+    ctx.extra["judge"] = note
+    if pid is None:
+        return
+    import tempfile
+    from pathlib import Path
+
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "generator.md").write_text(prop.new_text, encoding="utf-8")
+    verdict = replay.replay(
+        ctx.conn,
+        load_prompt("generator"),
+        load_prompt("generator", tmp),
+        prop.target.split()[0].lower(),
+        replay.batched(llm, rt.clock),
+    )
+    gate.record_verdict(ctx.conn, pid, verdict, rt.clock.now())
+    diagnosis = ctx.conn.execute(
+        "SELECT diagnosis FROM agent.change_proposals WHERE proposal_id = %s", (pid,)
+    ).fetchone()[0]
+    text = gate.proposal_message(pid, diagnosis, prop.diff, verdict)
+    msg_id = rt.outbox().post("proposals", text)
+    channels = getattr(rt.outbox(), "channels", None)
+    with psycopg.connect(rt.dsn("agent_reader")) as reader:  # the bot finds ✅ targets here
+        reader.execute(
+            "INSERT INTO agent.messages (discord_id, channel_id, author, body, sent_at)"
+            " VALUES (%s, %s, 'agent', %s, %s) ON CONFLICT (discord_id) DO NOTHING",
+            (msg_id, channels.proposals if channels else "proposals", text, rt.clock.now()),
+        )
+        reader.commit()
+    ctx.extra["usage"] = {"tokens": llm.usage["tokens"], "cost_usd": llm.usage["cost_usd"]}
+
+
 HANDLERS: dict[str, Callable[[Runtime, JobContext], object]] = {
+    "judge-weekly": _judge_weekly,
     "cash-check": _cash_check,
     "buy-candidates": _buy_candidates,
     "sync-portfolio": _sync_portfolio,

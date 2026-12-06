@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import difflib
+import hashlib
 import json
 import re
 from collections import Counter, defaultdict
@@ -137,6 +138,8 @@ class Proposal:
     possible_regressions: str
     diff: str = ""
     new_text: str = ""
+    base_sha256: str = ""
+    new_version: str = ""
 
 
 def _bump(version: str) -> str:
@@ -177,6 +180,8 @@ def build_proposal(raw: dict, prompts_dir: Path = PROMPTS_DIR) -> Proposal:
     version = load_prompt("generator", prompts_dir).version
     head = old[:body_start].replace(f"version: {version}", f"version: {_bump(version)}", 1)
     p.new_text = head + new_body
+    p.new_version = _bump(version)
+    p.base_sha256 = hashlib.sha256(old.encode()).hexdigest()
     p.diff = "".join(
         difflib.unified_diff(
             old.splitlines(keepends=True),
@@ -225,7 +230,14 @@ def run_judge(
             diagnosis,
             prop.diff,
             Jsonb(
-                {"pattern": prop.pattern, "target": prop.target, "failing_runs": prop.failing_runs}
+                {
+                    "pattern": prop.pattern,
+                    "target": prop.target,
+                    "failing_runs": prop.failing_runs,
+                    "new_text": prop.new_text,
+                    "new_version": prop.new_version,
+                    "base_sha256": prop.base_sha256,
+                }
             ),
             now,
         ),

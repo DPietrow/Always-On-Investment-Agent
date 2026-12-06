@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import psycopg
 
@@ -19,6 +20,7 @@ from agent.chat import memory
 from agent.chat.agent import Reply, respond
 from agent.chat.tools import ToolContext
 from agent.clock import Clock
+from agent.evals import gate
 from agent.llm import LLMClient
 from agent.outbox import sanitize
 from agent.schedule import checks
@@ -56,9 +58,16 @@ class BotCore:
         clock: Clock,
         send: Sender,
         embedder=None,
+        gate_repo: Path | None = None,
+        gate_worktree: Path | None = None,
     ) -> None:
         self.owner_id, self.reader_dsn, self.llm, self.clock = owner_id, reader_dsn, llm, clock
         self.send, self.embedder = send, embedder
+        # P7.4: where an approved prompt is committed (a separate worktree; never pushed)
+        self.gate_repo = gate_repo or Path(__file__).resolve().parents[3]
+        self.gate_worktree = gate_worktree or (
+            Path.home() / ".investment-agent" / "prompts-worktree"
+        )
 
     # -- storage ---------------------------------------------------------------------------
 
@@ -179,7 +188,18 @@ class BotCore:
             result = None
             item = memory.item_from_message(body)
             retire_id = memory.retire_from_message(body)
-            if r.emoji == CONFIRM and retire_id is not None:
+            proposal = gate.proposal_from_message(body)
+            if r.emoji == CONFIRM and proposal is not None:
+                reply = gate.approve(
+                    conn, proposal, self.clock.now(), self.gate_repo, self.gate_worktree
+                )
+                row = conn.execute(
+                    "SELECT channel_id, thread_id FROM agent.messages WHERE discord_id = %s",
+                    (r.message_id,),
+                ).fetchone()
+                self._say(conn, row[1] or row[0], row[0], row[1], None, reply)
+                result = "approved" if reply.startswith("✅") else "not approved"
+            elif r.emoji == CONFIRM and retire_id is not None:
                 result = "retired" if memory.retire(conn, retire_id, self.clock.now()) else None
             elif r.emoji == CONFIRM and item is not None:
                 result = "confirmed" if memory.confirm(conn, item, self.clock.now()) else None
