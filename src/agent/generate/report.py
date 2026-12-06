@@ -81,11 +81,14 @@ class Report(_M):
 
 
 def parse_report(text: str) -> Report:
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
+    """The first complete JSON object in the output (models sometimes add a second object or a
+    note after it)."""
+    start = text.find("{")
+    if start < 0:
         raise GeneratorError("model output contains no JSON object")
     try:
-        return Report.model_validate(json.loads(m[0]))
+        obj, _ = json.JSONDecoder().raw_decode(text[start:])
+        return Report.model_validate(obj)
     except (ValueError, ValidationError) as e:
         raise GeneratorError(f"model output failed validation: {str(e)[:300]}") from None
 
@@ -112,7 +115,16 @@ def generate(
     out = client.complete(prompt, msg, max_tokens=8000)
     if out.refused:
         raise GeneratorError("model refused")
-    return parse_report(out.text), prompt
+    try:
+        return parse_report(out.text), prompt
+    except GeneratorError as e:  # one retry with the error fed back; a second failure raises
+        retry = msg + (
+            f"\n\nYour previous output was not valid ({e}). Return one JSON object only."
+        )
+        out = client.complete(prompt, retry, max_tokens=8000)
+        if out.refused:
+            raise GeneratorError("model refused") from None
+        return parse_report(out.text), prompt
 
 
 # ------------------------------------------------------------------------- rendering

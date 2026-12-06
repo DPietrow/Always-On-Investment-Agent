@@ -24,12 +24,12 @@ from psycopg.types.json import Jsonb
 from agent.generate.packet import Packet
 from agent.generate.report import DISCORD_LIMIT, Report, render
 
-VERSION = "l1-v2"  # v2: scaled figures ("$89 million", "91.1M") and period labels ("60-day")
+VERSION = "l1-v3"  # v2: scaled figures, period labels; v3: US$, "over N days", signal ratios
 MAX_PARTS = 6
 NUMBER = re.compile(r"(?<![\w.])[-+]?\$?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?(%|x|bp)?(?![\w])")
 SCALED = re.compile(
-    r"(?<![\w.])[-+]?\$?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?"
-    r"(million|billion|thousand|mn|bn|M|B|K)(?![A-Za-z])"
+    r"(?<![\w.])[-+]?((?:US|C|A)?\$)?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?"
+    r"(million|billion|thousand|mn|bn|M|B|K|m|b|k)(?![A-Za-z])"
 )
 SCALE = {
     "thousand": 1e3,
@@ -41,7 +41,12 @@ SCALE = {
     "bn": 1e9,
     "b": 1e9,
 }
-PERIOD_LABEL = re.compile(r"\b\d+-(?:day|week|month|quarter|year)s?\b", re.I)
+PERIOD_LABEL = re.compile(
+    r"\b\d+-(?:day|week|month|quarter|year)s?\b"
+    r"|\b(?:over|past|last|in|the)\s+(?:the\s+)?(?:last\s+|past\s+)?\d+\s+(?:trading\s+)?"
+    r"(?:days?|weeks?|months?|quarters?|years?)\b",
+    re.I,
+)
 EMPTY_RISK = {"", "n/a", "na", "none", "no risk", "-", "nothing", "tbd", "unknown"}
 
 
@@ -57,10 +62,16 @@ def _numbers(text: str) -> list[float]:
     figures ("$89 million", "91.1M") count at full value."""
     text = PERIOD_LABEL.sub(" ", text)
     out = []
+    spans = []
     for m in SCALED.finditer(text):
-        whole = m[1].replace(",", "")
-        out.append(float(whole + (m[2] or "")) * SCALE[m[3].lower()])
-    text = SCALED.sub(" ", text)
+        unit = m[4]
+        if unit in ("m", "b", "k") and not m[1]:
+            continue  # lowercase m/b/k only right after a currency sign ("US$478.8b"), not "5m"
+        whole = m[2].replace(",", "")
+        out.append(float(whole + (m[3] or "")) * SCALE[unit.lower()])
+        spans.append(m.span())
+    for a, b in reversed(spans):
+        text = text[:a] + " " + text[b:]
     for m in NUMBER.finditer(text):
         whole = m[1].replace(",", "")
         out.append(float(whole + (m[2] or "")))
@@ -70,6 +81,7 @@ def _numbers(text: str) -> list[float]:
 ID_KEYS = {"chunk_id", "cluster_id", "doc_id", "item_id", "version", "cite", "packet_hash"}
 RATIO_KEYS = {
     "vol",
+    "value",  # signal values such as analyst_sentiment_change are ratios (-0.0185 = -1.85%)
     "weight_now",
     "weight_after",
     "tech_weight_after",

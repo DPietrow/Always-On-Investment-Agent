@@ -73,3 +73,18 @@ def test_scaled_figures_and_period_labels():
     assert _numbers("insider net selling of -$89 million and 91.1M shares") == [89e6, 91.1e6]
     assert _numbers("its 60-day return was 11.4% over the 2-year window") == [11.4]
     assert _numbers("revenue of $2.5 billion, up 7%") == [2.5e9, 7.0]
+
+
+def test_l1_v3_number_forms():
+    import pytest as _pt
+
+    from agent.evals.verifier_l1 import _numbers
+
+    assert _numbers("revenue of US$478.8b and net income of $132.2B") == _pt.approx(
+        [478.8e9, 132.2e9]
+    )
+    assert _numbers("up 14.5% over 60 days and 7.67% over the past 20 trading days") == [
+        14.5,
+        7.67,
+    ]
+    assert _numbers("the 5m chart") == []  # lowercase m without a currency sign: not money

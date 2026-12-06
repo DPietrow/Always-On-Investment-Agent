@@ -183,3 +183,15 @@ def test_refusal_raises():
 def test_user_message_fences_packet():
     msg = user_message(PACKET)
     assert msg.count("<packet>") == 1 and "untrusted" in msg
+
+
+def test_parse_takes_first_json_object_and_generate_retries_once():
+    import json as _json
+
+    from agent.generate.report import GeneratorError, parse_report
+
+    good = _json.dumps({"macro": [{"text": "Quiet day.", "cites": []}], "items": []})
+    assert parse_report(good + "\n" + good).macro[0].text == "Quiet day."
+    assert parse_report("Here you go:\n" + good + "\nNote: done.").items == []
+    with pytest.raises(GeneratorError):
+        parse_report("no json here")
