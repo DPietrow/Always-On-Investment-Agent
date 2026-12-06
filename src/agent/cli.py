@@ -25,7 +25,45 @@ def build_parser() -> argparse.ArgumentParser:
     mig = sub.add_parser("migrate", help="apply pending SQL migrations")
     mig.add_argument("--target", choices=["test", "live"], default="test")
     mig.add_argument("--create", action="store_true", help="create the database if missing")
+
+    sim = sub.add_parser("sim", help="simulations against the test database")
+    sim_sub = sim.add_subparsers(dest="sim_command", metavar="<action>", required=True)
+    sim_run = sim_sub.add_parser("run", help="drive the job schedule with a simulated clock")
+    sim_run.add_argument("--from", dest="start", required=True, type=_date)
+    sim_run.add_argument("--to", dest="end", required=True, type=_date)
+    sim_run.add_argument("--scenario", default="baseline")
     return parser
+
+
+def _date(text: str):
+    import datetime as dt
+
+    return dt.date.fromisoformat(text)
+
+
+def _cmd_sim(args: argparse.Namespace) -> int:
+    from collections import Counter
+
+    import psycopg
+
+    from agent import db, migrate
+    from agent.sim import SCENARIOS, run_simulation
+
+    if args.scenario not in SCENARIOS:
+        print(f"unknown scenario {args.scenario!r}; known: {', '.join(SCENARIOS)}")
+        return 2
+    dsn = db.owner_dsn("test")
+    db.ensure_database(dsn)
+    with psycopg.connect(dsn) as conn:
+        migrate.migrate(conn)
+        executed = run_simulation(conn, args.start, args.end, args.scenario)
+    statuses = Counter(e.result.status if e.result else "offline" for e in executed)
+    per_job = Counter(e.due.name for e in executed)
+    print(f"simulated {args.start}..{args.end} ({args.scenario}): {len(executed)} slots")
+    for name, n in sorted(per_job.items()):
+        print(f"  {name:<22} {n}")
+    print("  statuses: " + ", ".join(f"{k}={v}" for k, v in sorted(statuses.items())))
+    return 0 if statuses.get("failed", 0) == 0 else 1
 
 
 def _cmd_migrate(args: argparse.Namespace) -> int:
@@ -68,7 +106,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
-    handlers = {"secrets": _cmd_secrets, "migrate": _cmd_migrate}
+    handlers = {"secrets": _cmd_secrets, "migrate": _cmd_migrate, "sim": _cmd_sim}
     return handlers[args.command](args)
 
 
