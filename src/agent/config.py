@@ -96,6 +96,28 @@ class UniverseConfig(_Strict):
         return list(dict.fromkeys([*self.benchmarks, *self.watchlist]))
 
 
+class PolicyConfig(_Strict):
+    """Investment policy limits (project plan Section 1). Values are the owner's decisions;
+    tooling never changes them (monthly tuning is an owner-approved config edit)."""
+
+    beta_cap: float = Field(gt=0)
+    beta_preferred: tuple[float, float]
+    vol_cap: float = Field(gt=0, lt=2)
+    vol_preferred_max: float = Field(gt=0, lt=2)
+    portfolio_beta_cap: float = Field(gt=0)
+    single_stock_cap: float = Field(gt=0, le=1)
+    tech_sector_cap: float = Field(gt=0, le=1)
+    sub_industry_cap: float = Field(gt=0, le=1)
+    min_position_usd: float = Field(gt=0)
+    fallback_contribution_usd: float = Field(gt=0)
+    picks_per_period: tuple[int, int]
+
+
+class LLMConfig(_Strict):
+    monthly_budget_usd: float = Field(gt=0)
+    essential_jobs: list[str]
+
+
 class AppConfig(_Strict):
     environment: Literal["test", "live"]
     timezone: Literal["America/New_York"]
@@ -105,6 +127,8 @@ class AppConfig(_Strict):
     broker: BrokerConfig
     backup: BackupConfig
     universe: UniverseConfig
+    policy: PolicyConfig
+    llm: LLMConfig
 
     @field_validator("database")
     @classmethod

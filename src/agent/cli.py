@@ -78,6 +78,12 @@ def build_parser() -> argparse.ArgumentParser:
     sim_run.add_argument("--from", dest="start", required=True, type=_date)
     sim_run.add_argument("--to", dest="end", required=True, type=_date)
     sim_run.add_argument("--scenario", default="baseline")
+    sim_rep = sim_sub.add_parser("report", help="simulated reporting run (live LLM, test channel)")
+    sim_rep.add_argument("--from", dest="start", required=True, type=_date)
+    sim_rep.add_argument("--to", dest="end", required=True, type=_date)
+    sim_rep.add_argument("--db", required=True, help="a *_test database with backfilled data")
+    sim_rep.add_argument("--no-post", action="store_true", help="use FakeDiscord")
+    sim_rep.add_argument("--max-cost", type=float, default=5.0, help="USD cap for this run")
     return parser
 
 
@@ -301,7 +307,58 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _cmd_sim_report(args: argparse.Namespace) -> int:
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    from agent import db, migrate
+    from agent.config import load_config
+    from agent.generate.report_job import ReportDeps, run_report
+    from agent.inbox.embed import Embedder
+    from agent.jobs import REGISTRY
+    from agent.llm import AnthropicLLM, LLMClient
+    from agent.outbox import FakeDiscord, discord_outbox
+    from agent.sim import run_simulation
+
+    if not args.db.endswith("_test"):
+        print("refusing: simulations only run against *_test databases")
+        return 2
+    cfg = load_config()
+    if cfg.environment != "test":
+        print("refusing: simulations post only while environment is 'test'")
+        return 2
+    llm = LLMClient(AnthropicLLM(), "report", True, cfg.llm.monthly_budget_usd)
+    outbox = FakeDiscord() if args.no_post else discord_outbox(cfg)
+    deps = ReportDeps(cfg, Embedder(), llm, outbox)
+
+    def report(ctx):
+        if llm.usage["cost_usd"] >= args.max_cost:
+            raise RuntimeError(f"sim cost cap ${args.max_cost:.2f} reached")
+        return run_report(ctx, deps)
+
+    import agent.jobs.stubs  # noqa: F401
+
+    dsn = make_conninfo(db.owner_dsn("test", cfg), dbname=args.db)
+    with psycopg.connect(dsn) as conn:
+        migrate.migrate(conn)
+        executed = run_simulation(
+            conn, args.start, args.end, "baseline", {**REGISTRY, "report": report}
+        )
+    reports = [e for e in executed if e.due.name == "report"]
+    ok = [e for e in reports if e.result and e.result.status == "success"]
+    for e in reports:
+        if e.result and e.result.status != "success":
+            print(f"  {e.due.at:%Y-%m-%d}: {e.result.status} {e.result.error}")
+    print(
+        f"sim report {args.start}..{args.end}: {len(ok)}/{len(reports)} reports ok; "
+        f"LLM cost ${llm.usage['cost_usd']:.3f}"
+    )
+    return 0 if len(ok) == len(reports) else 1
+
+
 def _cmd_sim(args: argparse.Namespace) -> int:
+    if args.sim_command == "report":
+        return _cmd_sim_report(args)
     from collections import Counter
 
     import psycopg

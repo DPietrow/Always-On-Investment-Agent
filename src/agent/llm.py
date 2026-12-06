@@ -1,22 +1,38 @@
-"""Minimal Claude client used from P1.8 on; P2.2 extends it (routing, budget guard, batch,
-recorded mode). Every call returns text plus usage so callers can log tokens and cost.
+"""The single client for every model call (P2.2).
+
+* Routing: each prompt file declares its model (Haiku for tagging/extraction, Sonnet for the
+  generator and chat, Opus for buy candidates, verifier and judge) and a version.
+* Accounting: tokens and USD cost accumulate in ``usage`` and are written to ``job_runs`` by
+  ``run_job`` (via ``JobContext.extra["usage"]``).
+* Budget guard: when this month's spend reaches ``llm.monthly_budget_usd`` every
+  non-essential job's call is refused (:class:`BudgetExceeded`); essential jobs still run.
+* Batch API (50% price) for replays; recorded mode for tests/CI (no network, no spend).
 """
 
 from __future__ import annotations
 
+import datetime as dt
+import hashlib
+import json
 import re
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
+RECORDINGS_DIR = Path(__file__).resolve().parents[2] / "tests" / "recordings"
 
-# USD per million tokens (input, output), project plan 13 / Claude pricing as of 2026-12.
+# USD per million tokens (input, output). Claude API list prices as of 2026-12.
 PRICES = {
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-sonnet-5-5": (2.00, 10.00),
     "claude-opus-5-5": (4.00, 20.00),
 }
+ALLOWED_MODELS = set(PRICES)
+BATCH_DISCOUNT = 0.5
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+FALLBACK_MODELS = {"claude-sonnet-5-5", "claude-opus-5-5"}
 
 
 @dataclass(frozen=True)
@@ -25,16 +41,25 @@ class Prompt:
     version: str
     model: str
     text: str
+    effort: str = "medium"
+
+    def __post_init__(self) -> None:
+        if self.model not in ALLOWED_MODELS:
+            raise ValueError(f"prompt {self.name}: model {self.model} not allowed")
 
 
-def load_prompt(name: str) -> Prompt:
-    raw = (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
-    m = re.match(r"^---\n(.*?)\n---\n(.*)$", raw, re.S)
+def load_prompt(name: str, directory: Path | None = None) -> Prompt:
+    raw = ((directory or PROMPTS_DIR) / f"{name}.md").read_text(encoding="utf-8")
+    m = re.match(r"^---\n(.*?)\n---\n(.*)$", raw.replace("\r\n", "\n"), re.S)
     if not m:
         raise ValueError(f"prompt {name} has no front matter")
-    meta = dict(line.split(":", 1) for line in m[1].splitlines() if ":" in line)
-    meta = {k.strip(): v.strip() for k, v in meta.items()}
-    return Prompt(meta["name"], meta["version"], meta["model"], m[2].strip())
+    meta = {
+        k.strip(): v.strip()
+        for k, v in (line.split(":", 1) for line in m[1].splitlines() if ":" in line)
+    }
+    return Prompt(
+        meta["name"], meta["version"], meta["model"], m[2].strip(), meta.get("effort", "medium")
+    )
 
 
 @dataclass(frozen=True)
@@ -43,18 +68,68 @@ class Completion:
     model: str
     tokens_in: int
     tokens_out: int
+    refused: bool = False
+    batch: bool = False
 
     @property
     def cost_usd(self) -> float:
         pin, pout = PRICES.get(self.model, (0.0, 0.0))
-        return (self.tokens_in * pin + self.tokens_out * pout) / 1_000_000
+        cost = (self.tokens_in * pin + self.tokens_out * pout) / 1_000_000
+        return cost * (BATCH_DISCOUNT if self.batch else 1.0)
 
 
 class LLM(Protocol):
     def complete(self, prompt: Prompt, user: str, max_tokens: int = 1024) -> Completion: ...
 
 
+class BudgetExceeded(RuntimeError):
+    pass
+
+
+class RecordingMissing(RuntimeError):
+    pass
+
+
+def request_key(prompt: Prompt, user: str, max_tokens: int) -> str:
+    blob = json.dumps(
+        {
+            "model": prompt.model,
+            "version": prompt.version,
+            "system": prompt.text,
+            "user": user,
+            "max_tokens": max_tokens,
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
+
+
+def _params(prompt: Prompt, user: str, max_tokens: int) -> dict:
+    return {
+        "model": prompt.model,
+        "max_tokens": max_tokens,
+        "system": prompt.text,
+        "output_config": {"effort": prompt.effort},
+        "messages": [{"role": "user", "content": user}],
+    }
+
+
+def _completion_from(resp, model: str, batch: bool = False) -> Completion:
+    refused = resp.stop_reason == "refusal"
+    text = "" if refused else "".join(b.text for b in resp.content if b.type == "text")
+    return Completion(
+        text,
+        getattr(resp, "model", model) or model,
+        resp.usage.input_tokens,
+        resp.usage.output_tokens,
+        refused,
+        batch,
+    )
+
+
 class AnthropicLLM:
+    """Live Messages API calls (plus server-side refusal fallbacks on Sonnet/Opus)."""
+
     def __init__(self, api_key: str | None = None, client=None) -> None:
         if client is None:
             import anthropic
@@ -65,15 +140,94 @@ class AnthropicLLM:
         self._client = client
 
     def complete(self, prompt: Prompt, user: str, max_tokens: int = 1024) -> Completion:
-        resp = self._client.messages.create(
-            model=prompt.model,
-            max_tokens=max_tokens,
-            system=prompt.text,
-            output_config={"effort": "low"},
-            messages=[{"role": "user", "content": user}],
-        )
-        if resp.stop_reason == "refusal":
-            text = ""
+        params = _params(prompt, user, max_tokens)
+        if prompt.model in FALLBACK_MODELS:
+            resp = self._client.beta.messages.create(
+                betas=[FALLBACK_BETA], fallbacks="default", **params
+            )
         else:
-            text = "".join(b.text for b in resp.content if b.type == "text")
-        return Completion(text, prompt.model, resp.usage.input_tokens, resp.usage.output_tokens)
+            resp = self._client.messages.create(**params)
+        return _completion_from(resp, prompt.model)
+
+    def submit_batch(self, items: Sequence[tuple[str, Prompt, str, int]]) -> str:
+        reqs = [{"custom_id": cid, "params": _params(p, u, mt)} for cid, p, u, mt in items]
+        return self._client.messages.batches.create(requests=reqs).id
+
+    def batch_status(self, batch_id: str) -> str:
+        return self._client.messages.batches.retrieve(batch_id).processing_status
+
+    def batch_results(self, batch_id: str) -> dict[str, Completion | None]:
+        out: dict[str, Completion | None] = {}
+        for r in self._client.messages.batches.results(batch_id):
+            ok = r.result.type == "succeeded"
+            out[r.custom_id] = (
+                _completion_from(r.result.message, r.result.message.model, batch=True)
+                if ok
+                else None
+            )
+        return out
+
+
+class RecordedLLM:
+    """Replays recorded completions (tests/CI); ``record=True`` calls ``inner`` and saves."""
+
+    def __init__(
+        self, directory: Path = RECORDINGS_DIR, inner: LLM | None = None, record: bool = False
+    ) -> None:
+        self.directory, self.inner, self.record = directory, inner, record
+
+    def complete(self, prompt: Prompt, user: str, max_tokens: int = 1024) -> Completion:
+        path = self.directory / f"{prompt.name}-{request_key(prompt, user, max_tokens)}.json"
+        if path.is_file():
+            return Completion(**json.loads(path.read_text(encoding="utf-8")))
+        if not self.record or self.inner is None:
+            raise RecordingMissing(f"no recording {path.name}")
+        result = self.inner.complete(prompt, user, max_tokens)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(asdict(result), indent=2), encoding="utf-8")
+        return result
+
+
+@dataclass
+class LLMClient:
+    """Budget-guarded, accounted wrapper used by every job."""
+
+    backend: LLM
+    job_name: str
+    essential: bool
+    monthly_budget_usd: float
+    month_spend: float = 0.0  # spend already logged this month (from job_runs)
+    usage: dict = field(default_factory=lambda: {"tokens": 0, "cost_usd": 0.0})
+    mode: Literal["live", "recorded"] = "live"
+
+    def complete(self, prompt: Prompt, user: str, max_tokens: int = 1024) -> Completion:
+        spent = self.month_spend + self.usage["cost_usd"]
+        if spent >= self.monthly_budget_usd and not self.essential:
+            raise BudgetExceeded(
+                f"monthly LLM budget ${self.monthly_budget_usd:.2f} reached "
+                f"(${spent:.2f}); {self.job_name} is not essential"
+            )
+        out = self.backend.complete(prompt, user, max_tokens)
+        self.usage["tokens"] += out.tokens_in + out.tokens_out
+        self.usage["cost_usd"] += out.cost_usd
+        return out
+
+
+def month_spend(conn, now: dt.datetime) -> float:
+    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    row = conn.execute(
+        "SELECT coalesce(sum(cost_usd), 0) FROM agent.job_runs"
+        " WHERE started_at >= %s AND mode = 'live'",
+        (start,),
+    ).fetchone()
+    return float(row[0])
+
+
+def client_for(conn, cfg, now: dt.datetime, job_name: str, backend: LLM | None = None) -> LLMClient:
+    return LLMClient(
+        backend or AnthropicLLM(),
+        job_name,
+        job_name in cfg.llm.essential_jobs,
+        cfg.llm.monthly_budget_usd,
+        month_spend(conn, now),
+    )

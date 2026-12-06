@@ -1,0 +1,177 @@
+"""P2.5: every failure path of the report job, with FakeDiscord and a fake model."""
+
+import datetime as dt
+import json
+import uuid
+from types import SimpleNamespace
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+
+from agent.clock import SimClock, at_et
+from agent.config import PolicyConfig
+from agent.generate.report import GeneratorError
+from agent.generate.report_job import ReportDeps, run_report
+from agent.inbox.embed import EMBED_DIMS
+from agent.jobs import JobContext, run_job
+from agent.llm import Completion, LLMClient
+from agent.outbox import FakeDiscord
+
+pytestmark = pytest.mark.db
+DAY = dt.date(2026, 3, 13)
+POLICY = PolicyConfig(
+    beta_cap=1.4,
+    beta_preferred=(0.8, 1.25),
+    vol_cap=0.45,
+    vol_preferred_max=0.35,
+    portfolio_beta_cap=1.15,
+    single_stock_cap=0.10,
+    tech_sector_cap=0.40,
+    sub_industry_cap=0.20,
+    min_position_usd=500,
+    fallback_contribution_usd=2500,
+    picks_per_period=(1, 3),
+)
+CFG = SimpleNamespace(universe=SimpleNamespace(tickers=["SPY"], benchmarks=["SPY"]), policy=POLICY)
+GOOD = json.dumps({"macro": [{"text": "Quiet macro day.", "cites": []}], "items": []})
+
+
+class Model:
+    def __init__(self, text=GOOD):
+        self.text, self.calls = text, 0
+
+    def complete(self, prompt, user, max_tokens=1024):
+        self.calls += 1
+        return Completion(self.text, prompt.model, 4000, 600)
+
+
+class Emb:
+    def embed_query(self, q):
+        return [0.0] * EMBED_DIMS
+
+
+@pytest.fixture
+def conn(migrated_dsn):
+    with psycopg.connect(migrated_dsn) as c:
+        c.execute("TRUNCATE text.documents, agent.runs, agent.packets CASCADE")
+        c.execute("DELETE FROM agent.job_runs WHERE job_name = 'report'")
+        c.commit()
+        yield c
+
+
+def _newsletter(conn, when, sender="24/7 Wall St"):
+    raw = conn.execute(
+        "INSERT INTO raw.documents (source, fetched_at, available_at, content_hash, payload)"
+        " VALUES ('gmail-test', %s, %s, %s, %s) RETURNING raw_id",
+        (when, when, f"nl-{uuid.uuid4()}", Jsonb({})),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO text.documents (raw_id, source, doc_type, published_at, available_at,"
+        " known_at, title, trust_tier) VALUES (%s, %s, 'newsletter', %s, %s, %s, 'x', 3)",
+        (raw, f"gmail:{sender}", when, when, when),
+    )
+    conn.commit()
+
+
+def _deps(model=None, outbox=None):
+    return ReportDeps(
+        CFG, Emb(), LLMClient(model or Model(), "report", True, 45.0), outbox or FakeDiscord()
+    )
+
+
+def _run(conn, clock, deps):
+    ctx = JobContext(conn, clock, "simulated")
+    return run_job("report", ctx, {"report": lambda c: run_report(c, deps)})
+
+
+def test_newsletter_present_posts_without_banner(conn):
+    _newsletter(conn, at_et(DAY, 8, 15))
+    deps = _deps()
+    clock = SimClock(at_et(DAY, 8, 30))
+    assert _run(conn, clock, deps).status == "success"
+    text = "\n".join(p for _, p in deps.outbox.posts)
+    assert "hadn't arrived" not in text and "Late report" not in text
+    assert clock.now() == at_et(DAY, 8, 30)  # no waiting
+    run = conn.execute(
+        "SELECT prompt_version, model, packet_hash, cost_usd FROM agent.runs"
+    ).fetchone()
+    assert run[0] == "v1" and run[1] == "claude-sonnet-5-5" and run[2] and float(run[3]) > 0
+    assert deps.outbox.threads[0][1].startswith(f"[SIM] Report {DAY} · run ")
+    assert "Simulation over historical data" in text
+
+
+def test_missing_newsletter_waits_until_840_then_posts_with_banner(conn):
+    _newsletter(conn, at_et(DAY, 8, 15), sender="Axios Markets")  # not the anchor
+    deps = _deps()
+    clock = SimClock(at_et(DAY, 8, 30))
+    assert _run(conn, clock, deps).status == "success"
+    assert clock.now() >= at_et(DAY, 8, 40)
+    assert "24/7 Wall St hadn't arrived by 8:40" in deps.outbox.posts[0][1]
+
+
+def test_newsletter_arriving_during_wait_is_used(conn):
+    deps = _deps()
+    clock = SimClock(at_et(DAY, 8, 30))
+
+    def refresh(ctx):  # the newsletter lands at 8:34
+        if ctx.clock.now() >= at_et(DAY, 8, 34) and not getattr(refresh, "done", False):
+            _newsletter(ctx.conn, ctx.clock.now())
+            refresh.done = True
+
+    deps.refresh_inbox = refresh
+    _run(conn, clock, deps)
+    assert at_et(DAY, 8, 34) <= clock.now() < at_et(DAY, 8, 40)
+    assert "hadn't arrived" not in deps.outbox.posts[0][1]
+
+
+def test_generator_error_posts_nothing_but_logs(conn):
+    _newsletter(conn, at_et(DAY, 8, 15))
+    deps = _deps(Model("not json at all"))
+    result = _run(conn, SimClock(at_et(DAY, 8, 30)), deps)
+    assert result.status == "failed" and "GeneratorError" in result.error
+    assert [c for c, _ in deps.outbox.posts] == ["log"]
+    assert conn.execute("SELECT count(*) FROM agent.runs").fetchone()[0] == 0
+
+
+def test_discord_failure_retries_then_succeeds(conn):
+    _newsletter(conn, at_et(DAY, 8, 15))
+    deps = _deps(outbox=FakeDiscord(fail_times=2))
+    assert _run(conn, SimClock(at_et(DAY, 8, 30)), deps).status == "success"
+    assert deps.outbox.threads
+
+
+def test_discord_down_logs_and_fails(conn):
+    _newsletter(conn, at_et(DAY, 8, 15))
+    deps = _deps(outbox=FakeDiscord(fail_times=3))  # all 3 report attempts fail
+    result = _run(conn, SimClock(at_et(DAY, 8, 30)), deps)
+    assert result.status == "failed"
+    assert deps.outbox.posts and deps.outbox.posts[-1][0] == "log"
+    assert "could not be posted" in deps.outbox.posts[-1][1]
+
+
+def test_late_report_is_marked(conn):
+    _newsletter(conn, at_et(DAY, 8, 15))
+    deps = _deps()
+    _run(conn, SimClock(at_et(DAY, 10, 5)), deps)
+    assert "Late report (generated 10:05 ET)" in deps.outbox.posts[0][1]
+
+
+def test_after_noon_nothing_is_posted(conn):
+    deps = _deps()
+    result = _run(conn, SimClock(at_et(DAY, 12, 1)), deps)
+    assert result.status == "success" and deps.outbox.posts == []
+    assert deps.llm.usage["cost_usd"] == 0
+
+
+def test_verify_failure_triggers_one_regeneration(conn):
+    _newsletter(conn, at_et(DAY, 8, 15))
+    model = Model()
+    deps = _deps(model)
+    deps.verify = lambda report, packet: (False, "- cite c999 not in packet")
+    _run(conn, SimClock(at_et(DAY, 8, 30)), deps)
+    assert model.calls == 2
+
+
+def test_generator_error_type():
+    assert issubclass(GeneratorError, RuntimeError)
