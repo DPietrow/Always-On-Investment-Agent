@@ -81,11 +81,19 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
     day = clock.today()
     if clock.now() >= at_et(day, *FOLD_AT):
         return None  # too late: folded into the next report / digest (Phase 5)
+    cost_before = deps.llm.usage["cost_usd"]
+    tokens_before = deps.llm.usage["tokens"]
+    ctx.extra["usage"] = {"tokens": 0, "cost_usd": 0.0}  # this run's share, for job_runs
     has_anchor = wait_for_newsletter(ctx, deps)
     now = clock.now()
     packet = build_packet(conn, deps.cfg, deps.embedder, now, day)
     store_packet(conn, packet, now)
     conn.commit()
+
+    def record_share() -> None:
+        ctx.extra["usage"]["tokens"] = deps.llm.usage["tokens"] - tokens_before
+        ctx.extra["usage"]["cost_usd"] = deps.llm.usage["cost_usd"] - cost_before
+
     try:
         report, prompt = generate(deps.llm, packet)
         if deps.verify:
@@ -93,8 +101,10 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
             if not ok:
                 report, prompt = generate(deps.llm, packet, feedback=feedback)
     except GeneratorError as e:
+        record_share()
         _log(deps, f"⚠️ Report {day}: generation failed, nothing posted ({e}).")
         raise
+    record_share()
     late = clock.now() > at_et(day, *LATE_AFTER)
     parts = render(
         report,
@@ -114,7 +124,7 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
             prompt.model,
             packet.hash,
             "\n".join(parts),
-            round(deps.llm.usage["cost_usd"], 6),
+            round(deps.llm.usage["cost_usd"] - cost_before, 6),
             clock.now(),
         ),
     ).fetchone()[0]
