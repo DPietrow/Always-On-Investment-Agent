@@ -282,3 +282,68 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 - Purged the 6 account emails (4 trade confirmations, 2 statements) from text.documents (88 chunks, 2 tags cascade) and raw.documents (immutability trigger disabled and re-enabled in the same transaction). Label files: those rows' email text replaced with "[removed: account email]", labels kept (no score changes). Older encrypted backups still contain them until they rotate out.
 - Berkshire: N-PORT spells it BRKB; SEC/Tiingo use BRK-B. ETF holdings now map share-class tickers to the SEC spelling (canonical_ticker); universe row remapped, the stray BRKB listing removed. Running tiingo + finnhub ingest (live) to fetch BRK-B.
 - Next: phase close-out (verify phases 1-7, merge into main locally, tag).
+- 2026-12-06 17:24 ET `agent verify phase 1`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS fault injection + dedupe + watermark tests
+  - PASS live contract tests
+  - FAIL backfill 20+ trading days: {'finnhub': 'failed: RetryableHTTPError: finnhub: HTTP 429 from https://finnhub.io/api/v1/stock/earnings'} 27 trading days; docs=8 chunks=274 signal days=27
+  - PASS zero gaps (prices + daily FRED)
+  - PASS 100% rows have available_at
+  - PASS idempotent rerun adds zero rows
+  - PASS tagging precision >= 0.95
+  - FAIL retrieval recall@8 >= 0.74: 0.723 with the re-ranker (hybrid alone 0.638); owner set the bar at 0.74 (H12, 2026-12-06)
+  - PASS gitleaks full history
+- 2026-12-06 17:26 ET `agent verify phase 2`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - FAIL 20+ simulated report days, within limits, with threads: 25 days; missing threads ['2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08', '2026-10-09']; too long []; failed report jobs 0
+  - PASS failure paths (newsletter missing, Discord error, generator error)
+  - PASS golden render tests
+  - MANUAL one live 8:30 Task Scheduler trigger in the test channel: needs scheduled-task registration (P5.6, owner gate H16 / S4)
+  - PASS gitleaks full history
+- 2026-12-06 17:28 ET `agent verify phase 3`:
+  - PASS ruff check
+  - PASS seeded errors 100% caught, 0 false failures
+  - PASS ledger: no backdating; control arm logged
+  - PASS rubric approved by owner (H13)
+  - PASS injection suite (live): none followed, all flagged
+  - MANUAL Layer 2 agreement >= 80% on 20 owner-labelled reports (H14): 0 labelled live report(s), agreement n/a (react 👍/👎 on real reports)
+  - PASS gitleaks full history
+- 2026-12-06 17:32 ET `agent verify phase 4`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS tool permission tests (every write refused)
+  - PASS bot connects to the test server
+  - PASS 30+ conversation scenarios (live)
+  - MANUAL live smoke test: owner runs the 10-item script in the test channels (H15): owner step (P4.7)
+  - PASS gitleaks full history
+- 2026-12-06 17:33 ET `agent verify phase 5`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS six outage simulations + concurrency test
+  - PASS slots, /away, missing-report check, runner, task XML
+  - PASS task XML exports and validates
+  - PASS restore drill: newest offsite backup (live)
+  - MANUAL tasks registered under the owner's account (P5.6): owner step (H16, S4)
+  - MANUAL real-hardware wake + recovery on resume (P5.8): owner step (H16)
+  - PASS gitleaks full history
+- 2026-12-06 17:35 ET `agent verify phase 6`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS sync, CSV, reconciliation, claims, contributions
+  - PASS boundary tests for every limit + wash-sale flag
+  - PASS synthetic adoption scenarios
+  - PASS live sync matches a same-day Fidelity CSV (every ticker and quantity)
+  - PASS database scan finds no account numbers (live)
+  - PASS gitleaks full history
+- 2026-12-06 17:36 ET `agent verify phase 7`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS outcomes, judge, replay rule, gate, scoreboard (simulated data)
+  - PASS judge names the seeded failure pattern (live Opus)
+  - MANUAL regression rule live: worse prompt blocked, better passes (agent eval replay): recorded in PROGRESS.md (Batch API, ~$0.5 per pair)
+  - MANUAL full proposal -> replay -> ✅ cycle in the test channels (H17): owner reacts ✅ to the [TEST] proposal with `agent bot` running
+  - PASS gitleaks full history
+- Exit-run notes (2026-12-06): phase 1 backfill FAIL = Finnhub 429 from my concurrent BRK-B ingest (transient). Phase 2 thread FAIL = check bug: the H14 rating prompts are channel messages linked to the same sim runs; the check now asks per report (d8eaf23). Phase 1 recall FAIL = real: re-ranker recall varies by run and the corpus changed (65 new Finnhub docs). Re-measured: low effort 0.702/0.723/0.734 (mean 0.72), medium 0.691/0.745/0.745 (0.727), 900-char passages 0.705, 3-vote combined 0.734/0.713. Three improvement attempts made no difference; the earlier 0.745-0.755 was a favourable sample. Bar decision back to the owner (S2/S3).
+- Finnhub: BRK-B returns no news; queries use BRK.B (finnhub_symbol), stored rows keep BRK-B. Tiingo hit its hourly limit; BRK-B prices arrive with the evening ingest.
