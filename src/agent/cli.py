@@ -39,6 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     idx.add_argument("--target", choices=["test", "live"], default="test")
     idx.add_argument("--limit", type=int, default=500)
     idx.add_argument("--no-llm", action="store_true", help="rules-only tagging (no Haiku calls)")
+    idx.add_argument("--retag", action="store_true", help="re-tag all indexed documents")
 
     bf = sub.add_parser(
         "backfill", help="load a historical window, replay the pipeline (sim clock)"
@@ -59,15 +60,43 @@ def build_parser() -> argparse.ArgumentParser:
 
     ev = sub.add_parser("eval", help="golden sets and metrics")
     ev.add_argument(
-        "what", choices=["golden-export", "retrieval", "tagging", "injection", "conversation"]
+        "what",
+        choices=[
+            "golden-export",
+            "retrieval",
+            "tagging",
+            "injection",
+            "conversation",
+            "judge",
+            "replay",
+            "gate-e2e",
+            "h14",
+        ],
     )
     ev.add_argument("--only", help="conversation: run scenarios whose name contains this")
+    ev.add_argument("--db", help="replay: database with stored runs (default: live)")
+    ev.add_argument("--current-ref", help="replay: git ref of the current generator prompt")
+    ev.add_argument("--candidate", type=Path, help="replay: proposed generator prompt file")
+    ev.add_argument("--dimension", default="numbers", help="replay: target dimension")
+    ev.add_argument("--n", type=int, default=30, help="replay: stored runs to replay")
+    ev.add_argument("--rebaseline", action="store_true", help="replay: regenerate the baseline")
+    ev.add_argument("--step", choices=["post", "l2", "score"], help="h14: which step to run")
     ev.add_argument("--target", choices=["test", "live"], default="live")
 
     bk = sub.add_parser("backup", help="nightly dump, offsite copy, restore drill (P5.4)")
     bk.add_argument("what", choices=["nightly", "offsite", "restore-drill"])
     bk.add_argument("--target", choices=["live", "test"], default="live")
     bk.add_argument("--file", help="restore-drill: dump to restore (default: newest offsite)")
+
+    co = sub.add_parser("cost", help="LLM spend from the ledger (any time)")
+    co.add_argument("--days", type=int, default=7, help="window length (default 7)")
+    co.add_argument("--send", action="store_true", help="also post to #log and e-mail it")
+
+    pg = sub.add_parser("ping", help="post a timestamped line to #log (wake test, P5.8)")
+    pg.add_argument("--note", default="ping", help="short label, e.g. wake-test")
+
+    gl = sub.add_parser("golive", help="Phase 8: pre-publication scan and paper-trading status")
+    gl.add_argument("what", choices=["scan", "status"])
 
     rn = sub.add_parser("run", help="run a scheduled job now (what each scheduled task runs)")
     rn.add_argument("job", help="job name from the schedule, or 'recover'")
@@ -179,9 +208,28 @@ def _cmd_index(args: argparse.Namespace) -> int:
     stats = IndexStats()
     with psycopg.connect(db.owner_dsn(args.target, cfg)) as conn:
         uni = Universe.from_db(conn, prior=cfg.universe.tickers)
-        resolver = None if args.no_llm else LLMResolver(AnthropicLLM(), conn, clock)
+        resolver = (
+            None
+            if args.no_llm
+            else LLMResolver(AnthropicLLM(), conn, clock, max_calls=2000 if args.retag else 200)
+        )
+        from agent.inbox.tagging import SubjectJudge
+
+        judge = (
+            None
+            if args.no_llm
+            else SubjectJudge(AnthropicLLM(), conn, clock, max_calls=5000 if args.retag else 500)
+        )
+        if args.retag:
+            from agent.inbox.index import retag_documents
+
+            retag_documents(conn, uni, resolver, stats, judge)
+            cost = f" llm_calls={resolver.calls} cost=${resolver.cost_usd:.4f}" if resolver else ""
+            sub = f" subject_calls={judge.calls} ${judge.cost_usd:.4f}" if judge else ""
+            print(f"retag: documents={stats.documents} tags={stats.tagged}{cost}{sub}")
+            return 0
         result = run_index(
-            JobContext(conn, clock, "live"), Embedder(), uni, resolver, args.limit, stats
+            JobContext(conn, clock, "live"), Embedder(), uni, resolver, args.limit, stats, judge
         )
     cost = f" llm_calls={resolver.calls} cost=${resolver.cost_usd:.4f}" if resolver else ""
     print(
@@ -262,6 +310,223 @@ def _cmd_gaps(args: argparse.Namespace) -> int:
     return 1 if pg or fg or missing_avail else 0
 
 
+def _prompt_at(ref: str | None, path: Path | None = None):
+    """Generator prompt from a git ref (``git show ref:prompts/generator.md``) or a file."""
+    import subprocess
+    import tempfile
+
+    from agent.llm import load_prompt
+
+    if path is not None:
+        return load_prompt(path.stem, path.parent)
+    if not ref:
+        return load_prompt("generator")
+    text = subprocess.run(  # noqa: S603 - fixed argument list, no shell
+        ["git", "show", f"{ref}:prompts/generator.md"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+        encoding="utf-8",
+    ).stdout
+    d = Path(tempfile.mkdtemp())
+    (d / "generator.md").write_text(text, encoding="utf-8")
+    return load_prompt("generator", d)
+
+
+def _replay_cmd(args: argparse.Namespace) -> int:
+    import json
+
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.evals import replay
+    from agent.llm import AnthropicLLM, LLMClient
+
+    cfg = load_config()
+    dsn = (
+        make_conninfo(db.owner_dsn("test", cfg), dbname=args.db)
+        if args.db
+        else db.role_dsn("evaluator", "live", cfg)
+    )
+    current = _prompt_at(args.current_ref)
+    candidate = _prompt_at(None, args.candidate) if args.candidate else _prompt_at(None)
+    llm = LLMClient(AnthropicLLM(), "replay", False, cfg.llm.monthly_budget_usd)
+    with psycopg.connect(dsn) as conn:
+        v = replay.replay(
+            conn,
+            current,
+            candidate,
+            args.dimension,
+            replay.batched(llm, SystemClock()),
+            args.n,
+            args.rebaseline,
+        )
+    print(json.dumps(v.summary(), indent=1))
+    print(
+        f"replay {current.version} -> {candidate.version}: "
+        f"{'PASS' if v.passed else 'BLOCKED'}; cost ${llm.usage['cost_usd']:.3f}"
+    )
+    return 0 if v.passed else 1
+
+
+TEST_TAG = "[TEST: replay baseline = seeded runs with invented numbers] "
+
+
+def _h14(step: str) -> int:
+    """H14: 20 simulated reports -> owner 👍/👎 in the test #daily-report vs Layer 2."""
+    import urllib.parse
+
+    import httpx
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.evals import h14
+    from agent.llm import AnthropicLLM, LLMClient
+    from agent.outbox import discord_outbox
+    from agent.secrets import get_secret
+
+    cfg = load_config()
+    if cfg.environment != "test":
+        print("refusing: H14 posts simulated reports only while environment is 'test'")
+        return 2
+    clock = SystemClock()
+    dsn = make_conninfo(db.owner_dsn("test", cfg), dbname=h14.DB)
+    with psycopg.connect(dsn) as conn:
+        if step == "post":
+            n = h14.post(conn, discord_outbox(cfg), cfg.active_channels.daily_report, clock.now())
+            print(f"posted {n} H14 report(s) to the test #daily-report")
+            return 0
+        if step == "l2":
+            llm = LLMClient(AnthropicLLM(), "eval-h14-l2", False, cfg.llm.monthly_budget_usd)
+            n = h14.score_l2(conn, h14.batch_generate(llm, clock), clock.now())
+            print(f"Layer 2 scored {n} report(s); cost ${llm.usage['cost_usd']:.3f}")
+            return 0
+        api = "https://discord.com/api/v10"
+        headers = {
+            "Authorization": f"Bot {get_secret('discord')}",
+            "User-Agent": "DiscordBot (https://github.com/local/agent, 0.1)",
+        }
+        ch = cfg.active_channels.daily_report
+
+        def reactions(mid: str) -> dict[str, list[str]]:
+            out = {}
+            with httpx.Client(timeout=20) as c:
+                for emoji in ("👍", "👎"):
+                    r = c.get(
+                        f"{api}/channels/{ch}/messages/{mid}/reactions/{urllib.parse.quote(emoji)}",
+                        headers=headers,
+                    )
+                    out[emoji] = [u["id"] for u in r.json()] if r.status_code == 200 else []
+            return out
+
+        labelled = h14.collect_labels(conn, reactions, cfg.discord.owner_user_id, clock.now())
+        cal = h14.agreement(conn, clock.now())
+    ok = cal.n >= h14.N and (cal.agreement or 0) >= h14.TARGET
+    print(f"labels read: {labelled}; " + h14.summary_json(cal))
+    print(
+        f"H14: {'PASS' if ok else 'not yet'} (target >= {h14.TARGET:.0%} on {h14.N} labelled "
+        "reports)"
+    )
+    return 0 if ok else 1
+
+
+def _gate_e2e() -> int:
+    """P7.4 end to end (H17): seeded judge proposal -> replay (Batch API, sim packets) ->
+    #proposals in the test channels. The owner reacts ✅ there while `agent bot` runs."""
+    import tempfile
+
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+    from psycopg.types.json import Jsonb
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.evals import gate, judge_sim, replay
+    from agent.llm import AnthropicLLM, LLMClient, load_prompt
+    from agent.outbox import discord_outbox
+
+    cfg = load_config()
+    if cfg.environment != "test":
+        print("refusing: the end-to-end gate check posts only while environment is 'test'")
+        return 2
+    llm = LLMClient(AnthropicLLM(), "eval-gate", False, cfg.llm.monthly_budget_usd)
+    ok, detail = judge_sim.run(llm)
+    print(f"judge: {detail}")
+    if not ok:
+        return 1
+    sim_dsn = make_conninfo(db.owner_dsn("test", cfg), dbname=judge_sim.DB)
+    with psycopg.connect(sim_dsn) as c:
+        diagnosis, diff, meta = c.execute(
+            "SELECT diagnosis, diff, replay_results FROM agent.change_proposals"
+            " ORDER BY proposal_id DESC LIMIT 1"
+        ).fetchone()
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "generator.md").write_text(meta["new_text"], encoding="utf-8")
+    from agent.evals import gate_fixture
+
+    replay_dsn = make_conninfo(db.owner_dsn("test", cfg), dbname=gate_fixture.DB)
+    gate_fixture.build(replay_dsn)
+    with psycopg.connect(replay_dsn) as c:
+        verdict = replay.replay(
+            c,
+            load_prompt("generator"),
+            load_prompt("generator", tmp),
+            "numbers",
+            replay.batched(llm, SystemClock()),
+            10,
+            False,  # plan 11.4: the stored scores of the version that ran are the baseline
+        )
+    now = SystemClock().now()
+    with psycopg.connect(db.role_dsn("evaluator", "live", cfg)) as ev:
+        pid = ev.execute(
+            "INSERT INTO agent.change_proposals (diagnosis, diff, replay_results, status,"
+            " created_at) VALUES (%s, %s, %s, 'proposed', %s) RETURNING proposal_id",
+            (TEST_TAG + diagnosis, diff, Jsonb(meta), now),
+        ).fetchone()[0]
+        ev.commit()
+        gate.record_verdict(ev, pid, verdict, now)
+    out = discord_outbox(cfg)
+    gate.post_proposal(
+        out,
+        db.role_dsn("agent_reader", "live", cfg),
+        cfg.active_channels.proposals,
+        pid,
+        TEST_TAG + diagnosis,
+        diff,
+        verdict,
+        now,
+    )
+    print(
+        f"proposal #{pid} posted to the test #proposals channel; replay "
+        f"{'PASS' if verdict.passed else 'BLOCKED'} {verdict.reasons}; cost "
+        f"${llm.usage['cost_usd']:.3f}. Owner: run `uv run agent bot` and react ✅."
+    )
+    return 0
+
+
+def _judge_sim() -> int:
+    """P7.2: seeded-pattern simulation with the live Opus judge (scratch *_test database)."""
+    from agent.config import load_config
+    from agent.evals import judge_sim
+    from agent.llm import AnthropicLLM, LLMClient
+
+    cfg = load_config()
+    llm = LLMClient(AnthropicLLM(), "eval-judge", False, cfg.llm.monthly_budget_usd)
+    ok, detail = judge_sim.run(llm)
+    print(
+        f"judge simulation: {'PASS' if ok else 'FAIL'} - {detail};"
+        f" cost ${llm.usage['cost_usd']:.3f}"
+    )
+    return 0 if ok else 1
+
+
 def _conversation_suite(only: str | None) -> int:
     from agent.config import load_config
     from agent.evals.conversation import SCENARIOS, run_suite
@@ -332,6 +597,14 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         return _injection_suite()
     if args.what == "conversation":
         return _conversation_suite(args.only)
+    if args.what == "judge":
+        return _judge_sim()
+    if args.what == "replay":
+        return _replay_cmd(args)
+    if args.what == "gate-e2e":
+        return _gate_e2e()
+    if args.what == "h14":
+        return _h14(args.step or "score")
     out = golden.labels_dir()
     as_of = SystemClock().now()
     if args.what == "tagging":
@@ -382,6 +655,88 @@ def _cmd_backup(args: argparse.Namespace) -> int:
         )
         return 0 if not bad else 1
     return 0
+
+
+def _cmd_cost(args: argparse.Namespace) -> int:
+    import datetime as dt
+
+    import psycopg
+
+    from agent import costs, db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+
+    cfg = load_config()
+    now = SystemClock().now()
+    with psycopg.connect(db.role_dsn("evaluator", "live", cfg)) as conn:
+        s = costs.summary(conn, now - dt.timedelta(days=args.days), now, cfg.llm.monthly_budget_usd)
+    text = costs.render(s, f"LLM cost, last {args.days} day(s)")
+    print(text.replace("**", ""))
+    if args.send:
+        from agent.notify import send_email
+        from agent.outbox import discord_outbox
+
+        discord_outbox(cfg).post("log", text)
+        send_email(f"LLM cost, last {args.days} day(s)", text.replace("**", ""))
+        print("posted to #log and e-mailed")
+    return 0
+
+
+def _cmd_ping(args: argparse.Namespace) -> int:
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.outbox import discord_outbox
+
+    cfg = load_config()
+    now = SystemClock().now()
+    note = "".join(ch for ch in args.note if ch.isalnum() or ch in "-_ ")[:40]
+    discord_outbox(cfg).post("log", f"⏰ {note}: this PC ran a task at {now:%Y-%m-%d %H:%M:%S} ET")
+    print(f"posted to #log ({cfg.environment} channels)")
+    return 0
+
+
+def _cmd_golive(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db, golive
+    from agent.config import load_config
+
+    cfg = load_config()
+    if args.what == "scan":
+        repo = Path(__file__).resolve().parents[2]
+        private = golive.private_identifiers(cfg) + golive.import_account_numbers(
+            Path.home() / ".investment-agent" / "imports"
+        )
+        findings = golive.repo_scan(repo, private)
+        print(
+            f"pre-publication scan of tracked files ({len(private)} private ids): "
+            + ("CLEAN" if not findings else f"{len(findings)} finding(s)")
+        )
+        for f in findings:
+            print("  " + f)
+        return 0 if not findings else 1
+    with psycopg.connect(db.role_dsn("evaluator", "live", cfg)) as ev:
+        rate, n = golive.l1_pass_rate(ev)
+        st = golive.exit_status(ev)
+    print(
+        f"Layer 1 on live runs: {'n/a' if rate is None else f'{rate:.1%}'} of {n} "
+        f"(minimum {golive.L1_MIN_PASS:.0%})"
+    )
+    print(
+        f"3-month checkpoints: LLM arm {st.llm_n}/{golive.MIN_RESOLVED}, rules-only "
+        f"{st.control_n}/{golive.MIN_RESOLVED}"
+    )
+    if st.sample_reached:
+        print(
+            "kill criterion: "
+            + (
+                "LLM arm beats rules-only: keep"
+                if st.llm_beats_control
+                else "LLM arm does NOT beat rules-only: simplify to rules + LLM summaries"
+            )
+        )
+    ok = rate is None or rate >= golive.L1_MIN_PASS
+    return 0 if ok else 1
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -482,12 +837,30 @@ def _cmd_bot(args: argparse.Namespace) -> int:
     from agent.llm import AnthropicLLM, LLMClient
 
     cfg = load_config()
-    target = "live" if cfg.environment == "live" else "test"
-    reader = db.role_dsn("agent_reader", target, cfg)
+    # Same database as the scheduled jobs (agent run): the live one. `environment` only picks
+    # the Discord channels (test channels until go-live).
+    reader = db.role_dsn("agent_reader", "live", cfg)
     llm = LLMClient(AnthropicLLM(), "chat", False, cfg.llm.monthly_budget_usd)
 
+    from agent.inbox.rerank import rerank
+
+    rerank_llm = LLMClient(AnthropicLLM(), "rerank", False, cfg.llm.monthly_budget_usd)
+
     def factory(send):
-        return BotCore(cfg.discord.owner_user_id, reader, llm, SystemClock(), send, Embedder())
+        from agent.notify import send_email
+
+        return BotCore(
+            cfg.discord.owner_user_id,
+            reader,
+            llm,
+            SystemClock(),
+            send,
+            Embedder(),
+            publish=True,
+            notify=send_email,
+            reranker=lambda query, hits, k: rerank(rerank_llm, query, hits, k),
+            tools_dsn=db.role_dsn("chat_reader", "live", cfg),
+        )
 
     run_bot(cfg, factory, once=args.once)
     return 0
@@ -501,7 +874,7 @@ def _cmd_auth(args: argparse.Namespace) -> int:
     if not client_file.is_file():
         print(f"missing {client_file} (Google Cloud OAuth client, type Desktop app)")
         return 1
-    print("A browser window opens for Google consent (read-only Gmail).")
+    print("A browser window opens for Google consent (read newsletters, send notifications).")
     authorize(str(client_file))
     print("Gmail token stored in Credential Manager (investment-agent/gmail-token).")
     return 0
@@ -647,7 +1020,31 @@ def _cmd_secrets(args: argparse.Namespace) -> int:
     return 2
 
 
+def _utf8_console() -> None:
+    """Console output must never crash a job: on a cp1252 console (bare shells, Task
+    Scheduler) printing ✅ raised UnicodeEncodeError inside the bot's startup and hung it."""
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
+def _enable_spend_ledger() -> None:
+    """Record every real Anthropic API response in agent.llm_spend (live DB, evaluator role).
+    Skipped quietly when config or secrets aren't set up yet (first-time setup)."""
+    import contextlib
+
+    from agent import db, spend
+
+    with contextlib.suppress(Exception):  # no config/secret yet: nothing to record into
+        spend.enable(db.role_dsn("evaluator", "live"))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_console()
+    _enable_spend_ledger()
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command is None:
@@ -665,6 +1062,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "bot": _cmd_bot,
         "tasks": _cmd_tasks,
         "run": _cmd_run,
+        "golive": _cmd_golive,
+        "ping": _cmd_ping,
+        "cost": _cmd_cost,
         "portfolio": _cmd_portfolio,
         "backup": _cmd_backup,
         "index": _cmd_index,

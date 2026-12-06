@@ -116,3 +116,46 @@ def test_refusal_returns_empty_text():
     )
     c = _completion_from(resp, "claude-sonnet-5-5")
     assert c.refused and c.text == ""
+
+
+def test_token_floor_and_truncation_flag():
+    from types import SimpleNamespace as NS
+
+    from agent.llm import MIN_MAX_TOKENS, Prompt, _completion_from, _params
+
+    p = Prompt("x", "v1", "claude-haiku-5-5", "sys")
+    assert _params(p, "u", 120)["max_tokens"] == MIN_MAX_TOKENS  # reasoning needs room
+    assert _params(p, "u", 8000)["max_tokens"] == 8000
+    cut = NS(
+        stop_reason="max_tokens",
+        content=[NS(type="thinking")],
+        model="claude-haiku-5-5",
+        usage=NS(input_tokens=10, output_tokens=300),
+    )
+    c = _completion_from(cut, "claude-haiku-5-5")
+    assert c.truncated and c.text == ""
+
+
+def test_cut_off_answers_are_never_cached(migrated_dsn):
+    import datetime as dt
+
+    import psycopg
+
+    from agent.clock import SimClock, at_et
+    from agent.inbox.tagging import SubjectJudge
+    from agent.llm import Completion
+
+    class Cut:
+        def complete(self, prompt, user, max_tokens=1024):
+            return Completion("", prompt.model, 50, 2000, truncated=True)
+
+    with psycopg.connect(migrated_dsn) as c:
+        j = SubjectJudge(Cut(), c, SimClock(at_et(dt.date(2026, 12, 1), 9)))
+        assert j.subjects("Nvidia beats", {"NVDA": "NVIDIA CORP"}) is None  # rule fallback
+        assert (
+            c.execute(
+                "SELECT count(*) FROM text.tag_cache WHERE text_hash LIKE 'subject:%'"
+            ).fetchone()[0]
+            == 0
+        )
+        c.rollback()

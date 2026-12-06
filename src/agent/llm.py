@@ -70,6 +70,7 @@ class Completion:
     tokens_out: int
     refused: bool = False
     batch: bool = False
+    truncated: bool = False  # stopped at max_tokens: the answer may be missing or cut off
 
     @property
     def cost_usd(self) -> float:
@@ -104,10 +105,15 @@ def request_key(prompt: Prompt, user: str, max_tokens: int) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
 
 
+# Current models reason before answering, inside max_tokens: a small cap (300) was used up by
+# reasoning and returned no answer at all. Billing is per token used, so a floor costs nothing.
+MIN_MAX_TOKENS = 2048
+
+
 def _params(prompt: Prompt, user: str, max_tokens: int) -> dict:
     return {
         "model": prompt.model,
-        "max_tokens": max_tokens,
+        "max_tokens": max(max_tokens, MIN_MAX_TOKENS),
         "system": prompt.text,
         "output_config": {"effort": prompt.effort},
         "messages": [{"role": "user", "content": user}],
@@ -124,7 +130,15 @@ def _completion_from(resp, model: str, batch: bool = False) -> Completion:
         resp.usage.output_tokens,
         refused,
         batch,
+        resp.stop_reason == "max_tokens",
     )
+
+
+def _ledger(c: Completion) -> None:
+    """Record a real API response in the spend ledger (no-op unless enabled)."""
+    from agent import spend
+
+    spend.record(c.model, c.tokens_in, c.tokens_out, c.cost_usd, c.batch)
 
 
 class AnthropicLLM:
@@ -147,21 +161,26 @@ class AnthropicLLM:
             )
         else:
             resp = self._client.messages.create(**params)
-        return _completion_from(resp, prompt.model)
+        out = _completion_from(resp, prompt.model)
+        _ledger(out)
+        return out
 
     def converse(self, prompt: Prompt, messages: list, tools: list, max_tokens: int = 4000):
         """One tool-using turn. Returns the raw response (content blocks are passed back
         unchanged on the next request, which keeps thinking blocks valid)."""
-        return self._client.beta.messages.create(
+        resp = self._client.beta.messages.create(
             betas=[FALLBACK_BETA],
             fallbacks="default",
             model=prompt.model,
-            max_tokens=max_tokens,
+            max_tokens=max(max_tokens, MIN_MAX_TOKENS),
             system=prompt.text,
             output_config={"effort": prompt.effort},
             tools=tools,
             messages=messages,
         )
+        model = getattr(resp, "model", prompt.model) or prompt.model
+        _ledger(Completion("", model, resp.usage.input_tokens, resp.usage.output_tokens))
+        return resp
 
     def submit_batch(self, items: Sequence[tuple[str, Prompt, str, int]]) -> str:
         reqs = [{"custom_id": cid, "params": _params(p, u, mt)} for cid, p, u, mt in items]
@@ -179,6 +198,8 @@ class AnthropicLLM:
                 if ok
                 else None
             )
+            if out[r.custom_id] is not None:
+                _ledger(out[r.custom_id])
         return out
 
 
@@ -210,27 +231,46 @@ class LLMClient:
     job_name: str
     essential: bool
     monthly_budget_usd: float
-    month_spend: float = 0.0  # spend already logged this month (from job_runs)
+    month_spend: float | None = None  # spend already this month (None: read the ledger)
     usage: dict = field(default_factory=lambda: {"tokens": 0, "cost_usd": 0.0})
     mode: Literal["live", "recorded"] = "live"
 
+    def _spent(self) -> float:
+        if self.month_spend is None:
+            from agent import spend
+
+            self.month_spend = spend.month_to_date()
+        return self.month_spend + self.usage["cost_usd"]
+
     def complete(self, prompt: Prompt, user: str, max_tokens: int = 1024) -> Completion:
-        spent = self.month_spend + self.usage["cost_usd"]
+        from agent import spend
+
+        spent = self._spent()
         if spent >= self.monthly_budget_usd and not self.essential:
             raise BudgetExceeded(
                 f"monthly LLM budget ${self.monthly_budget_usd:.2f} reached "
                 f"(${spent:.2f}); {self.job_name} is not essential"
             )
-        out = self.backend.complete(prompt, user, max_tokens)
+        token = spend.CURRENT_JOB.set(self.job_name)
+        try:
+            out = self.backend.complete(prompt, user, max_tokens)
+        finally:
+            spend.CURRENT_JOB.reset(token)
         self.usage["tokens"] += out.tokens_in + out.tokens_out
         self.usage["cost_usd"] += out.cost_usd
         return out
 
     def converse(self, prompt: Prompt, messages: list, tools: list, max_tokens: int = 4000):
-        spent = self.month_spend + self.usage["cost_usd"]
+        from agent import spend
+
+        spent = self._spent()
         if spent >= self.monthly_budget_usd and not self.essential:
             raise BudgetExceeded(f"monthly LLM budget reached; {self.job_name} is not essential")
-        resp = self.backend.converse(prompt, messages, tools, max_tokens)
+        token = spend.CURRENT_JOB.set(self.job_name)
+        try:
+            resp = self.backend.converse(prompt, messages, tools, max_tokens)
+        finally:
+            spend.CURRENT_JOB.reset(token)
         c = Completion(
             "",
             getattr(resp, "model", prompt.model) or prompt.model,
@@ -243,6 +283,8 @@ class LLMClient:
 
 
 def month_spend(conn, now: dt.datetime) -> float:
+    """Spend recorded on scheduled job runs this month (per-job accounting). The budget guard
+    uses the complete ledger instead (``agent.spend.month_to_date``)."""
     start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     row = conn.execute(
         "SELECT coalesce(sum(cost_usd), 0) FROM agent.job_runs"
@@ -250,13 +292,3 @@ def month_spend(conn, now: dt.datetime) -> float:
         (start,),
     ).fetchone()
     return float(row[0])
-
-
-def client_for(conn, cfg, now: dt.datetime, job_name: str, backend: LLM | None = None) -> LLMClient:
-    return LLMClient(
-        backend or AnthropicLLM(),
-        job_name,
-        job_name in cfg.llm.essential_jobs,
-        cfg.llm.monthly_budget_usd,
-        month_spend(conn, now),
-    )

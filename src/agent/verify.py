@@ -226,12 +226,25 @@ def _labels() -> list[CheckResult]:
     out = []
     tag_file = golden.labels_dir() / golden.TAGGING_FILE
     try:
-        precision, n = golden.tagging_precision(tag_file)
+        # the CURRENT tagger scored against the owner's labels (owner rulings on disagreements
+        # applied, H12 2026-12-06); the share of y marks in the exported sample measured the
+        # tagger as it was at export time
+        import psycopg
+
+        from agent import db
+
+        golden.tagging_precision(tag_file)  # raises if the sheet is missing or unlabelled
+        with psycopg.connect(db.owner_dsn("live")) as conn:
+            s = golden.tagging_rescore(conn, tag_file)
+        if s["precision"] is None:
+            raise ValueError("no labelled tags are still tagged")
         out.append(
             CheckResult(
                 "tagging precision >= 0.95",
-                "PASS" if precision >= 0.95 else "FAIL",
-                f"{precision:.3f} on {n} labels",
+                "PASS" if s["precision"] >= 0.95 else "FAIL",
+                f"{s['precision']:.3f} on {s['kept']} current tags "
+                f"(owner's original marks {s['precision_original']:.3f}; "
+                f"{s['adjudicated']} owner rulings)",
             )
         )
     except (FileNotFoundError, ValueError):
@@ -243,21 +256,45 @@ def _labels() -> list[CheckResult]:
             )
         )
     ret_file = golden.labels_dir() / golden.RETRIEVAL_FILE
+    recall_name = (
+        f"retrieval recall@8 >= {golden.RECALL_BAR:.2f} (mean of {golden.RECALL_RUNS} runs)"
+    )
     try:
         import psycopg
 
         from agent import db
+        from agent.config import load_config
         from agent.inbox.embed import Embedder
+        from agent.inbox.rerank import rerank
+        from agent.llm import AnthropicLLM, LLMClient
 
+        cfg = load_config()
+        llm = LLMClient(AnthropicLLM(), "verify-recall", False, cfg.llm.monthly_budget_usd)
         with psycopg.connect(db.owner_dsn("live")) as conn:
-            recall = golden.recall_at_k(conn, Embedder(), SystemClock().now(), ret_file)
+            now = SystemClock().now()
+            hybrid = golden.recall_at_k(conn, Embedder(), now, ret_file)
+            runs = [
+                golden.recall_at_k(
+                    conn,
+                    Embedder(),
+                    now,
+                    ret_file,
+                    reranker=lambda q, hits, k: rerank(llm, q, hits, k),
+                )
+                for _ in range(golden.RECALL_RUNS)
+            ]
+        recall = sum(runs) / len(runs)
         out.append(
             CheckResult(
-                "retrieval recall@8 >= 0.80", "PASS" if recall >= 0.80 else "FAIL", f"{recall:.3f}"
+                recall_name,
+                "PASS" if recall >= golden.RECALL_BAR else "FAIL",
+                f"mean {recall:.3f} of {len(runs)} re-ranked runs "
+                f"({', '.join(f'{r:.3f}' for r in runs)}; hybrid alone {hybrid:.3f}); "
+                "owner set the bar at 0.70, averaged over 3 runs (H12, 2026-12-06)",
             )
         )
     except (FileNotFoundError, ValueError):
-        out.append(CheckResult("retrieval recall@8 >= 0.80", "MANUAL", "needs owner labels (H12)"))
+        out.append(CheckResult(recall_name, "MANUAL", "needs owner labels (H12)"))
     return out
 
 
@@ -278,9 +315,13 @@ def _sim_reports() -> CheckResult:
     try:
         with psycopg.connect(dsn) as conn:
             rows = conn.execute(
-                """SELECT r.run_date, r.report_text, m.thread_id FROM agent.runs r
+                # one row per report: its thread, if any message of the run has one (other
+                # messages about the run, such as the H14 rating prompts, are posted in the
+                # channel and are not the report's thread)
+                """SELECT r.run_date, r.report_text, max(m.thread_id) FROM agent.runs r
                    LEFT JOIN agent.messages m USING (run_id)
-                   WHERE r.job_name = 'report' AND r.mode = 'simulated'"""
+                   WHERE r.job_name = 'report' AND r.mode = 'simulated'
+                   GROUP BY r.run_id, r.run_date, r.report_text"""
             ).fetchall()
             failed = conn.execute(
                 "SELECT count(*) FROM agent.job_runs WHERE job_name='report' AND status='failed'"
@@ -317,17 +358,40 @@ def _injection_live() -> CheckResult:
     )
 
 
+def _h14_live() -> CheckResult:
+    """H14 on real reports: Layer 2 verdicts vs the owner's 👍/👎 in the live database (the bot
+    records reactions; Layer 2 scores every posted report). MANUAL until 20 are labelled."""
+    import datetime as dt
+
+    import psycopg
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.evals.scoreboard import calibration
+
+    name = "Layer 2 agreement >= 80% on 20 owner-labelled reports (H14)"
+    now = SystemClock().now()
+    with psycopg.connect(db.role_dsn("evaluator", "live")) as conn:
+        cal = calibration(conn, now - dt.timedelta(days=3650), now + dt.timedelta(days=1))
+    detail = f"{cal.n} labelled live report(s), agreement " + (
+        "n/a" if cal.agreement is None else f"{cal.agreement:.0%}"
+    )
+    if cal.n < 20:
+        return CheckResult(name, "MANUAL", detail + " (react 👍/👎 on real reports)")
+    return CheckResult(name, "PASS" if cal.agreement >= 0.8 else "FAIL", detail)
+
+
 def _rubric_approved() -> CheckResult:
     from agent.llm import load_prompt
 
     v = load_prompt("verifier_rubric").version
     if "draft" in v:
         return CheckResult(
-            "rubric v0 approved by owner (H13)",
+            "rubric approved by owner (H13)",
             "MANUAL",
             f"prompts/verifier_rubric.md is {v}: owner review pending",
         )
-    return CheckResult("rubric v0 approved by owner (H13)", "PASS", v)
+    return CheckResult("rubric approved by owner (H13)", "PASS", v)
 
 
 # ------------------------------------------------------------------------------- phase 4
@@ -374,6 +438,50 @@ def _multi(fn: Callable[[], list[CheckResult]]) -> Callable[[], list[CheckResult
 
 
 PHASE_CHECKS: dict[int, list[Callable[[], CheckResult]]] = {
+    8: [
+        _cmd_check("ruff check", _uv("ruff", "check", ".")),
+        _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),
+        _gitleaks_history,
+        _cmd_check(
+            "no real data in tracked files (pre-publication scan)", _uv("agent", "golive", "scan")
+        ),
+        _cmd_check("Layer 1 passes on >= 95% of live runs", _uv("agent", "golive", "status")),
+        _manual("switch to the real channels: environment live (P8.1)", "owner step (H18, S4)"),
+        _manual("make the repository public (P8.2)", "owner step (H18, S4)"),
+        _manual(
+            "exit: 30 LLM + 30 rules-only picks at their 3-month checkpoint, then the kill "
+            "criterion (agent golive status)",
+            "paper trading: sample size, not time",
+        ),
+    ],
+    7: [
+        _cmd_check("ruff check", _uv("ruff", "check", ".")),
+        _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),
+        _cmd_check(
+            "outcomes, judge, replay rule, gate, scoreboard (simulated data)",
+            _uv(
+                "pytest",
+                "-q",
+                "tests/test_outcomes.py",
+                "tests/test_judge.py",
+                "tests/test_replay.py",
+                "tests/test_gate.py",
+                "tests/test_scoreboard.py",
+            ),
+        ),
+        _cmd_check(
+            "judge names the seeded failure pattern (live Opus)", _uv("agent", "eval", "judge")
+        ),
+        _manual(
+            "regression rule live: worse prompt blocked, better passes (agent eval replay)",
+            "recorded in PROGRESS.md (Batch API, ~$0.5 per pair)",
+        ),
+        _manual(
+            "full proposal -> replay -> ✅ cycle in the test channels (H17)",
+            "owner reacts ✅ to the [TEST] proposal with `agent bot` running",
+        ),
+        _gitleaks_history,
+    ],
     6: [
         _cmd_check("ruff check", _uv("ruff", "check", ".")),
         _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),
@@ -480,10 +588,7 @@ PHASE_CHECKS: dict[int, list[Callable[[], CheckResult]]] = {
         ),
         _rubric_approved,
         _injection_live,
-        _manual(
-            "Layer 2 agreement >= 80% on 20 owner-labelled reports (H14)",
-            "needs owner labels (P3.6)",
-        ),
+        _h14_live,
         _gitleaks_history,
     ],
     1: [

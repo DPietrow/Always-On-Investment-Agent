@@ -9,9 +9,11 @@ thin discord.py gateway adapter.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import psycopg
 
@@ -19,12 +21,14 @@ from agent.chat import memory
 from agent.chat.agent import Reply, respond
 from agent.chat.tools import ToolContext
 from agent.clock import Clock
+from agent.evals import gate
 from agent.llm import LLMClient
 from agent.outbox import sanitize
 from agent.schedule import checks
 
 CONFIRM = "✅"
 THUMBS = {"👍": "up", "👎": "down"}
+REACTION_CATCHUP = 50  # recent bot messages per channel checked for missed ✅ on startup
 
 
 @dataclass(frozen=True)
@@ -56,9 +60,26 @@ class BotCore:
         clock: Clock,
         send: Sender,
         embedder=None,
+        gate_repo: Path | None = None,
+        gate_worktree: Path | None = None,
+        publish: bool = False,
+        notify=None,
+        reranker=None,
+        tools_dsn: str | None = None,
     ) -> None:
         self.owner_id, self.reader_dsn, self.llm, self.clock = owner_id, reader_dsn, llm, clock
         self.send, self.embedder = send, embedder
+        # P7.4: where an approved prompt is committed (a separate worktree; never pushed)
+        self.gate_repo = gate_repo or Path(__file__).resolve().parents[3]
+        self.gate_worktree = gate_worktree or (
+            Path.home() / ".investment-agent" / "prompts-worktree"
+        )
+        # after an approved commit: push + open the PR, then e-mail the owner (notify)
+        self.publish, self.notify = publish, notify
+        self.reranker = reranker  # Haiku re-ranking for the search tool (None: hybrid order)
+        # the chat tools' login (chat_reader: no broker tables). Without one, tool calls are
+        # refused by the role check rather than run with the bot's broader agent_reader login
+        self.tools_dsn = tools_dsn or reader_dsn
 
     # -- storage ---------------------------------------------------------------------------
 
@@ -134,38 +155,86 @@ class BotCore:
                     "SELECT report_text FROM agent.runs WHERE run_id = %s", (run_id,)
                 ).fetchone()
                 report = row[0] if row else None
-            ctx = ToolContext(self.reader_dsn, self.clock.now(), self.embedder)
-            reply = respond(
-                self.llm, ctx, conn, history, m.content, source_msg_id=msg_id, thread_report=report
-            )
-            self._say(conn, where, m.channel_id, m.thread_id, run_id, reply.text)
-            for item_id, content in reply.retirements:
+            ctx = ToolContext(self.tools_dsn, self.clock.now(), self.embedder, self.reranker)
+            try:
+                reply = respond(
+                    self.llm,
+                    ctx,
+                    conn,
+                    history,
+                    m.content,
+                    source_msg_id=msg_id,
+                    thread_report=report,
+                )
+            except Exception as e:
+                conn.rollback()
+                _log_error("on_message", e)
                 self._say(
                     conn,
                     where,
                     m.channel_id,
                     m.thread_id,
                     run_id,
-                    memory.retire_message(item_id, content),
+                    f"Sorry, I hit an error answering that ({type(e).__name__}). It's logged; "
+                    "please try again or rephrase.",
                 )
-            for item_id, p in reply.proposals:
+                conn.commit()
+                return Reply(f"error: {type(e).__name__}")
+            extras = [memory.retire_message(i, c) for i, c in reply.retirements] + [
+                memory.proposal_message(i, p) for i, p in reply.proposals
+            ]
+            if len(extras) == 1:  # one proposal: part of the answer (one message to ✅)
+                merged = reply.text.rstrip() + "\n\n" + extras[0]
                 self._say(
-                    conn,
-                    where,
-                    m.channel_id,
-                    m.thread_id,
-                    run_id,
-                    memory.proposal_message(item_id, p),
+                    conn, where, m.channel_id, m.thread_id, run_id, merged, tag=_tag(extras[0])
                 )
+            else:  # several: each needs its own message so each can get its own ✅
+                self._say(conn, where, m.channel_id, m.thread_id, run_id, reply.text)
+                for e in extras:
+                    self._say(conn, where, m.channel_id, m.thread_id, run_id, e)
             conn.commit()
         return reply
 
-    def _say(self, conn, where, channel_id, thread_id, run_id, text) -> None:
+    def _say(self, conn, where, channel_id, thread_id, run_id, text, tag: str = "") -> None:
+        """``tag`` ([memory #N] / [retire #N]): recorded on every chunk of a long message, so
+        the owner's ✅ counts on whichever part it lands."""
         for chunk in _chunks(text or "(no answer)"):
             sent = self.send(where, sanitize(chunk))
-            self._store(conn, sent, channel_id, thread_id, run_id, "agent", chunk, self.clock.now())
+            body = chunk if (not tag or tag in chunk) else chunk + "\n" + tag
+            self._store(conn, sent, channel_id, thread_id, run_id, "agent", body, self.clock.now())
 
-    def on_reaction(self, r: Reaction) -> str | None:
+    def _ack(self, conn, message_id: str, item_id: int, what: str) -> None:
+        """Say in the same channel/thread that the owner's ✅ took effect (the chat model reads
+        the history, and without this it kept calling confirmed items pending)."""
+        where = conn.execute(
+            "SELECT channel_id, thread_id FROM agent.messages WHERE discord_id = %s", (message_id,)
+        ).fetchone()
+        row = conn.execute(
+            "SELECT kind, content FROM agent.memory_items WHERE item_id = %s", (item_id,)
+        ).fetchone()
+        if not where or not row:
+            return
+        kind, content = row
+        text = (
+            f'✅ Done: {kind.replace("_", " ")} #{item_id} is now active: "{content}"'
+            if what == "confirmed"
+            else f'✅ Retired {kind.replace("_", " ")} #{item_id}: "{content}" (kept in history)'
+        )
+        self._say(conn, where[1] or where[0], where[0], where[1], None, text)
+
+    def _proposal_text(self, pid: int) -> str:
+        """The proposal's #proposals post (diagnosis and replay), for the PR description."""
+        with psycopg.connect(self.reader_dsn) as conn:
+            row = conn.execute(
+                "SELECT body FROM agent.messages WHERE author = 'agent' AND body LIKE %s"
+                " ORDER BY msg_id LIMIT 1",
+                (f"%[proposal #{pid}]%",),
+            ).fetchone()
+        return row[0] if row else f"Proposal #{pid}"
+
+    def on_reaction(self, r: Reaction, replay: bool = False) -> str | None:
+        """``replay``: a ✅ seen again during startup catch-up; outcomes that change nothing
+        (already decided) are not announced again."""
         if r.user_id != self.owner_id:
             return None
         with psycopg.connect(self.reader_dsn) as conn:
@@ -179,10 +248,37 @@ class BotCore:
             result = None
             item = memory.item_from_message(body)
             retire_id = memory.retire_from_message(body)
-            if r.emoji == CONFIRM and retire_id is not None:
+            proposal = gate.proposal_from_message(body)
+            if r.emoji == CONFIRM and proposal is not None:
+                pub = (
+                    gate.publisher(self.gate_repo, self._proposal_text, self.notify)
+                    if self.publish
+                    else None
+                )
+                reply = gate.approve(
+                    conn,
+                    proposal,
+                    self.clock.now(),
+                    self.gate_repo,
+                    self.gate_worktree,
+                    publish=pub,
+                )
+                row = conn.execute(
+                    "SELECT channel_id, thread_id FROM agent.messages WHERE discord_id = %s",
+                    (r.message_id,),
+                ).fetchone()
+                unchanged = reply.endswith("(already decided, or it didn't pass the replay).")
+                if not (replay and unchanged):
+                    self._say(conn, row[1] or row[0], row[0], row[1], None, reply)
+                result = "approved" if reply.startswith("✅") else "not approved"
+            elif r.emoji == CONFIRM and retire_id is not None:
                 result = "retired" if memory.retire(conn, retire_id, self.clock.now()) else None
+                if result:
+                    self._ack(conn, r.message_id, retire_id, "retired")
             elif r.emoji == CONFIRM and item is not None:
                 result = "confirmed" if memory.confirm(conn, item, self.clock.now()) else None
+                if result:
+                    self._ack(conn, r.message_id, item, "confirmed")
             elif r.emoji in THUMBS and run_id is not None:
                 conn.execute(
                     "INSERT INTO agent.human_labels (run_id, reaction, labeled_at)"
@@ -209,6 +305,28 @@ class BotCore:
             if self.on_message(m) is not None:
                 handled += 1
         return handled
+
+
+def _tag(text: str) -> str:
+    m = memory.MEMORY_TAG.search(text) or memory.RETIRE_TAG.search(text)
+    return m[0] if m else ""
+
+
+def _log_error(where: str, e: BaseException) -> None:
+    """Full traceback to the data folder's logs/bot.log (the bot runs without a console under
+    Task Scheduler, so nothing else would show it)."""
+    import contextlib as _cl
+    import traceback
+
+    from agent.clock import SystemClock
+
+    with _cl.suppress(OSError):
+        log_dir = Path.home() / ".investment-agent" / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        stamp = f"{SystemClock().now():%Y-%m-%d %H:%M:%S}"
+        with (log_dir / "bot.log").open("a", encoding="utf-8") as fh:
+            fh.write("--- " + stamp + " " + where + "\n")
+            fh.write("".join(traceback.format_exception(e)))
 
 
 def _chunks(text: str, limit: int = 1900) -> list[str]:
@@ -278,6 +396,29 @@ def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) 
                     missed.append(inc)
         n = await asyncio.to_thread(core.catch_up, missed)
         print(f"catch-up: handled {n} missed owner message(s)")
+        # ✅ given while the bot was offline: replay them (confirm / retire / approve are
+        # one-time and refuse a second time; 👍/👎 are not replayed, they would duplicate labels)
+        done = []
+        for cid in watched:
+            ch = client.get_channel(int(cid))
+            if ch is None:
+                continue
+            async for msg in ch.history(limit=REACTION_CATCHUP):
+                if msg.author.id != client.user.id:
+                    continue
+                for react in msg.reactions:
+                    if str(react.emoji) != CONFIRM:
+                        continue
+                    async for user in react.users():
+                        if str(user.id) == core.owner_id:
+                            res = await asyncio.to_thread(
+                                core.on_reaction,
+                                Reaction(str(msg.id), CONFIRM, str(user.id)),
+                                True,
+                            )
+                            if res:
+                                done.append(res)
+        print(f"catch-up: handled {len(done)} missed ✅ reaction(s) {done}")
         if once:
             await client.close()
 
@@ -287,7 +428,15 @@ def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) 
             return
         inc = incoming(msg)
         if inc:
-            await asyncio.to_thread(core.on_message, inc)
+            try:
+                await asyncio.to_thread(core.on_message, inc)
+            except Exception as e:
+                _log_error("on_message(outer)", e)
+                with contextlib.suppress(Exception):
+                    await msg.channel.send(
+                        f"Sorry, something went wrong ({type(e).__name__}); it's logged.",
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
 
     @client.event
     async def on_raw_reaction_add(payload):

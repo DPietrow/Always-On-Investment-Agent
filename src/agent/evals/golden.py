@@ -35,26 +35,34 @@ THEME_QUERIES = (
 
 
 def golden_queries(conn: psycopg.Connection, n: int = 20) -> list[dict]:
-    """Ticker queries for watchlist names that have transcripts or filings, plus themes."""
-    covered = [
-        r[0]
-        for r in conn.execute(
-            """
-        SELECT t.ticker FROM text.doc_tickers t JOIN text.documents d USING (doc_id)
-        WHERE d.doc_type IN ('transcript', '10-K', '10-Q') AND t.relevance >= 1.0
-        GROUP BY t.ticker ORDER BY count(*) DESC, t.ticker
+    """Theme queries plus one distinct question per company: operating companies (SEC profile,
+    no trusts or funds) with filings or transcripts, spread across sectors round-robin, the
+    question type rotating. (The first version cycled 3 tickers and repeated questions.)"""
+    from agent.inbox.sectors import NON_OPERATING_SIC
+
+    rows = conn.execute(
         """
-        )
-    ]
+        SELECT t.ticker, coalesce(p.sector_etf, '?'), count(*)
+        FROM text.doc_tickers t JOIN text.documents d USING (doc_id)
+        JOIN core.company_profile p ON p.ticker = t.ticker
+        WHERE d.doc_type IN ('transcript', '10-K', '10-Q') AND t.relevance >= 0.8
+          AND NOT (p.sic = ANY(%s))
+        GROUP BY t.ticker, p.sector_etf ORDER BY count(*) DESC, t.ticker
+        """,
+        (list(NON_OPERATING_SIC),),
+    ).fetchall()
+    by_sector: dict[str, list[str]] = {}
+    for t, sector, _ in rows:
+        by_sector.setdefault(sector, []).append(t)
+    picked: list[str] = []
+    while len(picked) < n - len(THEME_QUERIES) and any(by_sector.values()):
+        for sector in sorted(by_sector):
+            if by_sector[sector] and len(picked) < n - len(THEME_QUERIES):
+                picked.append(by_sector[sector].pop(0))
     queries = [{"query": q, "tickers": None} for q in THEME_QUERIES]
-    i = 0
-    while len(queries) < n and covered:
-        t = covered[i % len(covered)]
-        template = QUERY_TEMPLATES[(i // len(covered)) % len(QUERY_TEMPLATES)]
+    for i, t in enumerate(picked):
+        template = QUERY_TEMPLATES[i % len(QUERY_TEMPLATES)]
         queries.append({"query": template.format(t=t), "tickers": [t]})
-        i += 1
-        if i > 10 * n:
-            break
     return queries[:n]
 
 
@@ -115,7 +123,7 @@ def export_tagging_sample(conn, out_dir: Path, n: int = 100, seed: int = 7) -> P
         JOIN text.documents d USING (doc_id)
         JOIN text.chunks c USING (doc_id)
         LEFT JOIN core.securities s ON s.ticker = t.ticker
-        WHERE d.doc_type IN ('newsletter', 'news', 'transcript')
+        WHERE d.doc_type IN ('newsletter', 'news', 'transcript') AND t.relevance >= 0.8
         GROUP BY d.doc_id, d.doc_type, d.title, t.ticker, t.relevance, s.name
         """
     ).fetchall()
@@ -153,12 +161,16 @@ def export_tagging_sample(conn, out_dir: Path, n: int = 100, seed: int = 7) -> P
 
 
 def _method(relevance: float) -> str:
-    return {1.0: "source/strong", 0.9: "name", 0.8: "bare ticker", 0.7: "llm"}.get(
-        round(float(relevance), 1), str(relevance)
-    )
+    return {
+        1.0: "source/strong",
+        0.9: "name",
+        0.8: "bare ticker",
+        0.7: "llm",
+        0.3: "feed-only",
+    }.get(round(float(relevance), 1), str(relevance))
 
 
-def _snippet(body: str, ticker: str, name: str | None, width: int = 200) -> str:
+def _snippet(body: str, ticker: str, name: str | None, width: int = 400) -> str:
     text = re.sub(r"\s+", " ", body)
     needles = [ticker] + ([name.split()[0]] if name else [])
     for needle in needles:
@@ -175,27 +187,52 @@ def _yes(v: str) -> bool:
     return v.strip().lower() in ("y", "yes", "1", "true", "x")
 
 
-def recall_at_k(conn, embedder, as_of: dt.datetime, labels: Path, k: int = 8) -> float:
+FAIR_SEARCH = 60  # search depth when collecting the owner-judged passages for a question
+FAIR_POOL = 20  # judged passages handed to the re-ranker (the sheet has 20 per question)
+# Owner decision (H12, 2026-12-06, final): achievable recall@8 >= 0.70 with the re-ranker on the
+# fair metric, scored as the mean of RECALL_RUNS runs. The plan's 0.80 was set before measuring;
+# owner/model relevance agreement (kappa 0.28) puts these gaps within the labelling noise.
+# History: 0.75, then 0.74 on two favourable runs (0.745, 0.755); 13 runs on 2026-12-06
+# averaged ~0.72 (range 0.69-0.75), so single runs flipped around any bar near the mean.
+RECALL_BAR = 0.70
+RECALL_RUNS = 3  # the re-ranker is not deterministic: average out run-to-run swings
+
+
+def recall_at_k(
+    conn, embedder, as_of: dt.datetime, labels: Path, k: int = 8, reranker=None
+) -> float:
+    """Achievable recall@k (owner decision 2026-12-06): of the relevant passages a top-k could
+    hold (at most k per question), the share that is in the top k. Plain recall@k is capped
+    below 1 when a question has more than k relevant passages (18 of 20 for one question).
+    ``reranker(query, hits, k)``: optional re-ranking of a larger pool."""
     by_query: dict[str, dict] = {}
-    with labels.open(encoding="utf-8") as fh:
+    with labels.open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
-            q = by_query.setdefault(row["query"], {"tickers": row["tickers"], "relevant": set()})
+            q = by_query.setdefault(
+                row["query"], {"tickers": row["tickers"], "relevant": set(), "labelled": set()}
+            )
+            q["labelled"].add(int(row["chunk_id"]))
             if _yes(row["relevant (y/n)"]):
                 q["relevant"].add(int(row["chunk_id"]))
-    found = total = 0
+    found = possible = 0
     for query, q in by_query.items():
         if not q["relevant"]:
             continue
         tickers = q["tickers"].split(",") if q["tickers"] else None
-        top = {
-            h.chunk_id
-            for h in search(conn, query, embedder.embed_query(query), as_of, tickers, k=k)
-        }
-        found += len(q["relevant"] & top)
-        total += len(q["relevant"])
-    if total == 0:
+        vec = embedder.embed_query(query)
+        # The owner's "fair" metric (H12, 2026-12-06): rank only passages the owner judged,
+        # so an unlabelled passage (relevant or not) can't count against the search
+        pool = [
+            h
+            for h in search(conn, query, vec, as_of, tickers, k=FAIR_SEARCH)
+            if h.chunk_id in q["labelled"]
+        ][:FAIR_POOL]
+        hits = pool[:k] if reranker is None else reranker(query, pool, k)
+        found += len(q["relevant"] & {h.chunk_id for h in hits})
+        possible += min(k, len(q["relevant"]))
+    if possible == 0:
         raise ValueError("no relevant chunks labeled")
-    return found / total
+    return found / possible
 
 
 def tagging_precision(labels: Path) -> tuple[float, int]:
@@ -214,3 +251,49 @@ def labels_dir() -> Path:
 
 def write_queries_preview(queries: Sequence[dict]) -> str:
     return "\n".join(f"{i}: {q['query']}" for i, q in enumerate(queries))
+
+
+ADJUDICATED = "adjudicated (y/n)"
+
+
+def owner_mark(row: dict) -> str:
+    """The owner's label; an adjudication (the owner's later ruling on a disagreement with the
+    tagger, H12 2026-12-06) replaces the original mark. Both are kept in the file."""
+    return (row.get(ADJUDICATED) or "").strip() or row["correct (y/n)"].strip()
+
+
+def tagging_rescore(conn, labels: Path) -> dict:
+    """The owner's labels applied to the current tags: a labelled (document, ticker) pair is
+    still a tag about the company if its relevance is >= ABOUT. Precision is measured on the pairs
+    still tagged; ``lost_correct`` counts correct tags the stricter tagger dropped.
+    ``precision_original`` ignores adjudications."""
+    from agent.inbox.tagging import ABOUT
+
+    kept_yes = kept_no = lost_yes = removed_no = orig_yes = adjudicated = 0
+    with labels.open(encoding="utf-8-sig") as fh:
+        for row in csv.DictReader(fh):
+            original = row["correct (y/n)"].strip()
+            mark = owner_mark(row)
+            if not mark:
+                continue
+            rel = conn.execute(
+                "SELECT relevance FROM text.doc_tickers WHERE doc_id = %s AND ticker = %s",
+                (int(row["doc_id"]), row["ticker"]),
+            ).fetchone()
+            kept = rel is not None and rel[0] is not None and float(rel[0]) >= ABOUT
+            adjudicated += mark != original
+            orig_yes += kept and _yes(original)
+            if _yes(mark):
+                kept_yes, lost_yes = kept_yes + kept, lost_yes + (not kept)
+            else:
+                kept_no, removed_no = kept_no + kept, removed_no + (not kept)
+    kept = kept_yes + kept_no
+    return {
+        "precision": kept_yes / kept if kept else None,
+        "precision_original": orig_yes / kept if kept else None,
+        "adjudicated": adjudicated,
+        "kept": kept,
+        "wrong_removed": removed_no,
+        "wrong_still_tagged": kept_no,
+        "lost_correct": lost_yes,
+    }

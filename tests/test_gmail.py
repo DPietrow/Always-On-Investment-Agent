@@ -106,3 +106,44 @@ def test_ingest_newsletters(migrated_dsn):
         assert fake.queries[-1] == "label:investments after:2026/03/01"  # since-1 day, floor
         assert wm.startswith("2026-03-02T08:20")
         assert conn.execute("SELECT count(*) FROM text.documents").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "Your trade confirmation is available",
+        "New account statements and disclosures available",
+        "Your monthly statement is ready",
+        "Your 2026 Form 1099 is available",
+        "Deposit received",
+        "Security alert: new sign-in",
+        "Your order was filled",
+    ],
+)
+def test_account_mail_is_recognised(subject):
+    assert gmail.is_account_mail(subject)
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "Morning brief",
+        "3 Dividend Stocks to Buy in December",
+        "Nvidia earnings: what the statement from the Fed means for chips",
+        "Why this utility raised its dividend",
+        "Markets: the trade war's next phase",
+    ],
+)
+def test_newsletters_are_not_account_mail(subject):
+    assert not gmail.is_account_mail(subject)
+
+
+def test_account_mail_is_skipped_before_the_raw_store():
+    sent = at_et(D(2026, 3, 2), 8, 15)
+    fake = FakeGmail(
+        [_msg("m1", sent), _msg("m2", sent, "Your trade confirmation is available", "Broker")]
+    )
+    src = GmailNewsletters(fake, D(2026, 3, 1))
+    payloads = list(src.fetch(None, SimClock(at_et(D(2026, 3, 2), 8, 40))))
+    assert [p.external_id for p in payloads] == ["msg:m1"]
+    assert src.skipped_account_mail == 1

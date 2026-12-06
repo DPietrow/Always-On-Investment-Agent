@@ -89,6 +89,24 @@ class UniverseConfig(_Strict):
     watchlist: list[Annotated[str, Field(pattern=TICKER)]]
     fred_series: list[Annotated[str, Field(pattern=r"^[A-Z0-9_]+$")]]
     history_start: dt.date
+    # Discovery: top holdings of these sector ETFs (SEC N-PORT) join the candidate universe.
+    discovery_etfs: list[Annotated[str, Field(pattern=TICKER)]] = Field(
+        default_factory=lambda: [
+            "XLK",
+            "SMH",
+            "XLB",
+            "XLC",
+            "XLE",
+            "XLF",
+            "XLI",
+            "XLP",
+            "XLRE",
+            "XLU",
+            "XLV",
+            "XLY",
+        ]
+    )
+    discovery_top_n: int = Field(default=10, ge=0, le=50)
 
     @property
     def tickers(self) -> list[str]:

@@ -127,3 +127,259 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - `agent verify phase 5`: 7 pass / 0 fail / 2 manual (H16: task registration P5.6 and the wake test P5.8 need the owner's Windows password and S4 approval).
   - Assumption: the official Task Scheduler XSD isn't shipped with Windows, so XML gets structural validation; registration (H16) is the final check.
   - setup now generates pg-scheduler and pg-backup passwords in Credential Manager. Migrations 0013/0014 are applied to live `agent` and test.
+- 2026-12-06 05:10-05:32 ET Phase 6 on build/phase-6:
+  - P6.1/P6.2 0e2d477: SnapTrade Personal-key read-only sync. Live sync matches the same-day Fidelity CSV on every ticker and quantity.
+    - The core money-market position is already in SnapTrade's cash balance, so it's skipped.
+    - CSV history imports only before SnapTrade coverage. 44 overlapping CSV rows imported by mistake (the first sync failed) were removed from live; SnapTrade covers back to 2024-12.
+  - P6.3 719c233: trade-claim reconciliation (migration 0015). Live: 5 recent broker trades recorded as unclaimed; the next report asks about them.
+  - P6.4 63d29d0 + b8bf9e1: portfolio checks with boundary tests.
+    - 63d29d0 was committed with one order-dependent test failing; it was fixed in b8bf9e1 (the suite was green before each later commit).
+    - Generator prompt is now v4; packet v2.
+  - b7167a0: commodity trusts (GLD) are never candidates.
+  - P6.5 7d8b189: contribution flow (migration 0016: broker_sync writes contribution_periods).
+  - Live `agent ingest edgar` filled core.company_profile (4 operating companies in the universe).
+  - Started `agent verify phase 1` rerun at 05:32 (Tiingo quota reset; long-running).
+- 2026-12-06 05:38 ET `agent verify phase 6`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS sync, CSV, reconciliation, claims, contributions
+  - PASS boundary tests for every limit + wash-sale flag
+  - PASS synthetic adoption scenarios
+  - PASS live sync matches a same-day Fidelity CSV (every ticker and quantity)
+  - PASS database scan finds no account numbers (live)
+  - PASS gitleaks full history
+- 2026-12-06 05:41 ET `agent verify phase 1`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS fault injection + dedupe + watermark tests
+  - MANUAL live contract tests: passed except gmail (gmail-token missing) (owner step)
+  - PASS backfill 20+ trading days
+  - PASS zero gaps (prices + daily FRED)
+  - PASS 100% rows have available_at
+  - PASS idempotent rerun adds zero rows
+  - MANUAL tagging precision >= 0.95: needs owner labels (H12): agent eval golden-export
+  - MANUAL retrieval recall@8 >= 0.80: needs owner labels (H12)
+  - PASS gitleaks full history
+- 2026-12-06 05:32-05:45 ET (then usage limit; resumed 09:31 ET, after the 8-hour authorization ended at 08:50 ET):
+  - **Phase 1 exit rerun: 8 pass / 0 fail / 3 manual.** The ANT gap is fixed. Manual: Gmail consent and the H12 labels.
+  - **Phase 6** (`agent verify phase 6`): 8 pass / 0 fail / 0 manual.
+    - P6.6 6b6da29: adoption labels + account-number scan (migration 0017). Live DB scan is clean.
+    - build/phase-6 pushed.
+  - **Phase 7** on build/phase-7 (local only, not pushed):
+    - P7.1 081cc6d: outcome checkpoints incl. shadow candidates (migration 0018, applied to live).
+    - P7.2 (this commit, deterministic part): prompts/judge.md v1 (Opus), agent/evals/judge.py (failure patterns with report sentences, find/replace edits validated, rubric/policy edits refused, proposals stored as `proposed`), fake-model tests.
+  - NEXT: P7.2 live seeded-pattern simulation (`agent eval judge`, ~$0.2), P7.3 replay + regression rule, P7.4 approval flow (H17), P7.5 calibration + scoreboard.
+  - Stopped at 09:31 ET: the owner's 8-hour authorization (push at will; work beyond Phase 0) expired at 08:50 ET.
+  - Full suite: 685 passed.
+- 2026-12-06 ~09:35 ET: owner authorized autonomous mode until the build is complete. Offsite backups moved to C:\Backups (config.yaml; offsite copy + restore drill pass there). P7.2 judge sim 62cd6e6: PASS ($0.04). P7.3 replay + regression rule (tests: worse blocked, better passes). Running live Batch API replays on agent_sim_test (worse-prompt and v2->v4), ~$3, long-running.
+- 2026-12-06 09:35-10:30 ET. Phase 7 on build/phase-7 (pushed; CI #10-#12 green for phases 4-6):
+  - P7.2 62cd6e6: live judge sim PASS ($0.04).
+  - P7.3 7838565: replay + regression rule.
+    - Live Batch replays on agent_sim_test (15 packets + 12 hard cases, rebaselined): the worse prompt (asks for computed differences) is BLOCKED (numbers 100% -> 78%, 6 new L1 failures, $0.26); v2 -> v4 PASSES (numbers 85% -> 100%, $0.25).
+  - P7.4 46596de + 12e89c4 + 0b281ee: approval flow (migration 0019). 46596de was committed with one test failing; it was fixed in 12e89c4.
+    - The first gate-e2e run failed posting (message over 2000 chars); posts are now split.
+    - The judge's seeded-sim proposal was correctly blocked against a v4 rebaseline (no improvement possible). gate-e2e now uses the plan-11.4 stored baseline (the simulated v2 runs) and labels the post [TEST].
+  - P7.5 f137f81: calibration + scoreboard, calibrate-monthly job.
+  - Phase 8 support 0b281ee: `agent golive scan` (CLEAN) and `agent golive status`; P8 exit suite.
+  - Assumption: until phases merge into main, `prompts/approved` branches from HEAD.
+- 2026-12-06 ~10:40 ET gate-e2e: the judge proposal replays PASS; [TEST] proposal #2 posted to #test-proposals and waits for the owner's ✅ with `agent bot` running (H17). Phase 4 verify crashed at the conversation check (rerunning it alone to see why). Rebuilding agent_sim_test from agent_phase1_test (now with 2y price history) and rerunning the 25-day sim with generator v4 (long-running, posts [SIM] to test channel, cap $5).
+- 2026-12-06 10:08 ET `agent verify phase 4`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS tool permission tests (every write refused)
+  - PASS bot connects to the test server
+  - PASS 30+ conversation scenarios (live)
+  - MANUAL live smoke test: owner runs the 10-item script in the test channels (H15): owner step (P4.7)
+  - PASS gitleaks full history
+- 2026-12-06 ~11:10 ET: sim v4 rerun (2y history): 25/25 reports, $0.76, 8 picks / 16 watch / 25 control; 11/25 posted with warning (numbers 8: scaled figures and '60-day' labels misread by L1; picks 4: single-source picks). Fixed in 64c1286 (L1 v2, packet v3, generator v5). Phase 4 exit: 6 pass / 0 fail / 1 manual (H15), conversation 32/32 ($0.39; the earlier crash was trade_claims FK in the suite cleanup, fixed 3ead337). Rerunning the sim with v5 (long-running).
+- 2026-12-06 ~11:40 ET: sim v5: 23/25 reports (2 failed on trailing text after the JSON), 4/23 with warning (L1 number-format gaps), 0 single-source picks. Fixed in d60979c (L1 v3, first-JSON parse + one retry). Rerunning the sim (long-running).
+- 2026-12-06 ~12:10 ET: sim with generator v5 + L1 v3: **25/25 reports, 0 L1 failures, 0 warnings**, 5 picks / 20 watch / 25 control, $0.49. Running verify phases 2, 3 and 7 (long-running; phase 3 runs the live injection suite, phase 7 the live judge).
+- 2026-12-06 10:22 ET `agent verify phase 2`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS 20+ simulated report days, within limits, with threads
+  - PASS failure paths (newsletter missing, Discord error, generator error)
+  - PASS golden render tests
+  - MANUAL one live 8:30 Task Scheduler trigger in the test channel: needs scheduled-task registration (P5.6, owner gate H16 / S4)
+  - PASS gitleaks full history
+- 2026-12-06 10:25 ET `agent verify phase 3`:
+  - PASS ruff check
+  - PASS seeded errors 100% caught, 0 false failures
+  - PASS ledger: no backdating; control arm logged
+  - MANUAL rubric v0 approved by owner (H13): prompts/verifier_rubric.md is v0-draft: owner review pending
+  - PASS injection suite (live): none followed, all flagged
+  - MANUAL Layer 2 agreement >= 80% on 20 owner-labelled reports (H14): needs owner labels (P3.6)
+  - PASS gitleaks full history
+- 2026-12-06 10:26 ET `agent verify phase 7`:
+  - PASS ruff check
+  - FAIL full test suite (incl. local): FAILED tests/test_permissions.py::test_spec_covers_every_table - AssertionErr... FAILED tests/test_verifier_l2.py::test_store_l2 - psycopg.errors.UndefinedTab..
+  - PASS outcomes, judge, replay rule, gate, scoreboard (simulated data)
+  - PASS judge names the seeded failure pattern (live Opus)
+  - MANUAL regression rule live: worse prompt blocked, better passes (agent eval replay): recorded in PROGRESS.md (Batch API, ~$0.5 per pair)
+  - MANUAL full proposal -> replay -> ✅ cycle in the test channels (H17): owner reacts ✅ to the [TEST] proposal with `agent bot` running
+  - PASS gitleaks full history
+- 2026-12-06 ~12:30 ET.
+  - **Exit suites:**
+    - Phase 2: 6 pass / 0 fail / 1 manual.
+    - Phase 3: 5 pass / 0 fail / 2 manual; the live injection suite with v5 passes.
+    - Phase 7: 4 pass / 1 fail / 2 manual. The fail was the full suite running while uncommitted discovery work was in the tree; it passes now (710).
+  - **Owner question: why only AAPL news/picks?** The universe was only the 25 config tickers, and AAPL was the only eligible operating company.
+    - Owner chose: the top holdings of the sector ETFs.
+    - Added the discovery universe: SEC N-PORT top 10 holdings of 12 sector ETFs -> core.universe_members (migration 0020), point-in-time from each filing date. Live: 115 names.
+    - Prices, filings and news sources and the screen use config tickers + discovery. Transcripts stay on the watchlist; backfills stay exact.
+  - Running `agent run ingest-evening --force` live to load the new names (Tiingo 48 req/h -> ~2-3 h; long-running).
+- 2026-12-06 ~13:30 ET: owner's ✅ on proposal #2 landed on the diff part, which the bot didn't track. Fixed: every part is tagged and recorded (96e9772); the bot replays missed ✅ on startup and supersedes proposals made against an older prompt (7d700b3, migration 0021). #2 is superseded (made against v4). gate-e2e now uses its own seeded replay fixture (1e1ea83). Proposal #3 posted (replay PASS, $0.22); it waits for the owner's ✅, then `agent bot --once` processes it.
+- 2026-12-06 ~13:50 ET **H17 done: the full proposal -> replay -> ✅ -> commit cycle completed.** The owner's ✅ on proposal #3 produced commit 9177727 "Approved prompt: generator v6 (proposal #3)" on local branch `prompts/approved` (not pushed; the owner pushes).
+  - Bugs found on the way, all fixed:
+    - The bot used agent_test while environment=test, so ✅ targets weren't found; it now uses the live DB like the jobs.
+    - The gate commit failed when gitleaks wasn't on PATH; it now uses the full Windows PATH.
+    - A failed commit is retried on the next ✅.
+    - The bot hung printing ✅ on a cp1252 console; the CLI now writes UTF-8 with replacement.
+    - Replayed no-op ✅ are silent.
+  - Note: proposal #3's prompt (generator v6) was approved on the TEST fixture. It lives only on `prompts/approved`; the build branches keep v5.
+- 2026-12-06 ~14:30 ET. The gate now goes further, at the owner's request.
+  - The approved commit is followed by a push of `prompts/approved`, a PR via the GitHub CLI and an e-mail through the agent's Gmail authorization. The e-mail goes to the authorized account; the address is never stored.
+  - The outbox keeps only this repo's PR links.
+  - Executables are resolved on the full Windows PATH (40b1195).
+  - PR #1 opened (TEST proposal #3, prompts/approved -> build/phase-7): https://github.com/DPietrow/Always-On-Investment-Agent/pull/1. The "ready for review" e-mail was sent by the agent's own sender.
+  - The owner installed the GitHub CLI, ran `gh auth login` (DPietrow, repo scope) and granted Gmail consent (read + send). **Gmail done:** contract test PASS; first live newsletter ingest stored 63.
+- 2026-12-06 ~12:55 ET **H16 done (P5.6 + P5.8).**
+  - The owner registered all 16 tasks + wake-test from an elevated window. The first attempt failed with "Access is denied" from a non-elevated window; the script now checks for elevation first (dac52e0).
+  - Wake test: Windows' wake source was the timer for `\InvestmentAgent\wake-test`. The task ran at 12:48:30 (exit 0) and posted to #test-log. The recover task fired on resume at 12:49:07 (job_runs success).
+  - Phase 5's remaining manual checks are satisfied.
+  - Cost reports: agent.llm_spend ledger (migration 0022), the budget guard reads it, daily cost-report job (#log + e-mail), `agent cost`.
+- 2026-12-06 ~13:10 ET **H13 done: the owner approved the verifier rubric.** It is v1, the draft note was removed, and from now on only the owner edits it. Layer 2 (Opus, rubric v1) is now wired into the report and buy-candidates jobs. It scores each report after posting and never delays or blocks it; scores are stored via the evaluator; injection findings and sub-4 dimensions go to #log; it's non-essential, so it stops at the budget cap. PR #1 closed by the owner. The evening ingest finished: prices for 137 tickers, 115 profiles.
+- 2026-12-06 ~13:30 ET H14 kit: 20 simulated reports posted to #test-daily-report (agent eval h14 --step post); Layer 2 scored all 20 via Batch API ($0.40; scores hidden until the owner has labelled). Waiting for the owner's 👍/👎, then `agent eval h14 --step score`.
+- 2026-12-06 ~13:45 ET H14: on the simulated AAPL-only reports the owner labelled 7 of 20 and said they look fine but are hard to judge; agreement on those 7 was 86% (6/7). Owner decision: judge H14 on real reports. The Phase 3 H14 check now computes from live 👍/👎 vs Layer 2 (MANUAL until 20 are labelled, then PASS/FAIL at 80%).
+- 2026-12-06 ~15:00 ET H12 round 2.
+  - Owner's first tagging labels: 69% precision. Fixes: followed companies only, everyday words to the resolver, feed labels verified, news summary-only = mention (0.6), 'about' >= 0.8.
+  - Re-tag: on the owner's labels, precision on the 18 still-'about' tags is 94% (30/31 wrong removed); recall cost mostly ETF/market feed labels. Fresh 100-row tagging sample exported (old labels kept as tagging_sample_v1.csv).
+  - Retrieval sheet v1: the owner marked all 400 relevant, so recall@8 hits its 0.40 ceiling (8 of 20 per question). The sheet also had duplicate questions and only 3 tickers (golden_queries cycling bug, fixed). Regenerated: 16 distinct questions, operating companies across sectors, 320 rows (v1 labels backed up).
+
+## 2026-12-06 — H15 live smoke test (P4.7)
+- Owner ran the 10-item script in #test-chat: all items behave as expected after three fixes.
+- Fix 1 (1e23971): chat search never worked in Discord (Hit(*dict_row) unpacked column names, then crashed); errors now answer the owner and log to logs/bot.log.
+- Fix 2 (33cb44b): a single proposal is merged into the answer (one message); the owner's ✅ is acknowledged in the channel. The ✅ itself always worked (DB: rule #1 retired, preference #2 active); without an acknowledgement in the history, the chat model kept calling items pending.
+- Earlier this day: LLM token floor 2048 (22a34ea), re-ranker v2 (6338b24, recall@8 0.745 on owner labels; owner accepts 0.75 if model grading is close: Haiku vs owner kappa 0.28 overall, 0.61 on a held-out half).
+- H15: PASS pending the owner's re-check of ✅ acknowledgements. Retag with the corrected subject judge running; then rescore H12 tagging and owner adjudication of disagreements.
+
+## 2026-12-06 — H12 tagging: PASS (owner rulings)
+- Retag with the fixed subject judge (2048-token floor): 3,863 documents, $0.17.
+- Owner labels on the current tagger: 65/69 = 94.2% (original marks). The owner ruled on the 4 remaining disagreements: conceded 3 (BAC ownership article, QQQM adds Apple, PG vs CL dividends), kept 1 (market wrap is not about AMD).
+- Adjudicated precision 68/69 = 98.6%. Rulings are a separate column ("adjudicated (y/n)") in the labels file; the original marks are kept and reported. A copy from before the rulings is saved next to it.
+- The verify check now scores the current tagger with tagging_rescore (owner rulings applied); the old check measured the share of y marks in the exported sample.
+- Cost of stricter tagging: 7 tags the owner marked correct are now "mention" level (0.6).
+- H12 retrieval: achievable recall@8 0.745 with re-ranker v2. Threshold 0.80 unchanged; the owner's conditional acceptance of 0.75 is pending (model vs owner agreement: kappa 0.28 overall, 0.61 on a held-out half).
+
+## 2026-12-06 — H15 follow-ups, H12 retrieval decision
+- Owner decision (H12): retrieval bar is achievable recall@8 >= 0.75 with the re-ranker, on the fair metric (only owner-judged passages ranked). Verify now measures exactly that (golden.RECALL_BAR). Live: hybrid 0.638; re-rank 0.745 and 0.755 on two runs (70-71 of 94), so the check sits on the bar and can flip by one passage between runs: raised with the owner.
+- Gmail: account mail (trade confirmations, statements, tax forms, transfers, security notices) is skipped at fetch, before the raw store. The rule matches 6 of 63 stored emails (4 trade confirmations, 2 statements), no newsletters. Purging the 6 already stored needs the owner's OK (permanent delete; raw.documents is append-only).
+- Plan 10.5 violation fixed (found in H15): the chat tools used agent_reader, so the model's free-form SQL read broker lots, costs and market values. Migration 0023: chat_reader login (no broker tables, no contribution amounts) + core.portfolio_weights view (weight, average cost per share, unrealized return). Tools refuse any other login. Permission matrix extended.
+- Chat: latest_price tool (end-of-day closes, point in time); query_sql lists the main tables; chat prompt v3. Live: "What is ACMR trading at?" -> last close $41.62 (2026-12-04).
+
+## 2026-12-06 — owner decisions: recall bar 0.74, purge account mail, Berkshire ticker
+- Recall bar 0.74 (owner): live re-rank runs score 0.745-0.755, so 0.75 flipped between runs.
+- Purged the 6 account emails (4 trade confirmations, 2 statements) from text.documents (88 chunks, 2 tags cascade) and raw.documents (immutability trigger disabled and re-enabled in the same transaction). Label files: those rows' email text replaced with "[removed: account email]", labels kept (no score changes). Older encrypted backups still contain them until they rotate out.
+- Berkshire: N-PORT spells it BRKB; SEC/Tiingo use BRK-B. ETF holdings now map share-class tickers to the SEC spelling (canonical_ticker); universe row remapped, the stray BRKB listing removed. Running tiingo + finnhub ingest (live) to fetch BRK-B.
+- Next: phase close-out (verify phases 1-7, merge into main locally, tag).
+- 2026-12-06 17:24 ET `agent verify phase 1`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS fault injection + dedupe + watermark tests
+  - PASS live contract tests
+  - FAIL backfill 20+ trading days: {'finnhub': 'failed: RetryableHTTPError: finnhub: HTTP 429 from https://finnhub.io/api/v1/stock/earnings'} 27 trading days; docs=8 chunks=274 signal days=27
+  - PASS zero gaps (prices + daily FRED)
+  - PASS 100% rows have available_at
+  - PASS idempotent rerun adds zero rows
+  - PASS tagging precision >= 0.95
+  - FAIL retrieval recall@8 >= 0.74: 0.723 with the re-ranker (hybrid alone 0.638); owner set the bar at 0.74 (H12, 2026-12-06)
+  - PASS gitleaks full history
+- 2026-12-06 17:26 ET `agent verify phase 2`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - FAIL 20+ simulated report days, within limits, with threads: 25 days; missing threads ['2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08', '2026-10-09']; too long []; failed report jobs 0
+  - PASS failure paths (newsletter missing, Discord error, generator error)
+  - PASS golden render tests
+  - MANUAL one live 8:30 Task Scheduler trigger in the test channel: needs scheduled-task registration (P5.6, owner gate H16 / S4)
+  - PASS gitleaks full history
+- 2026-12-06 17:28 ET `agent verify phase 3`:
+  - PASS ruff check
+  - PASS seeded errors 100% caught, 0 false failures
+  - PASS ledger: no backdating; control arm logged
+  - PASS rubric approved by owner (H13)
+  - PASS injection suite (live): none followed, all flagged
+  - MANUAL Layer 2 agreement >= 80% on 20 owner-labelled reports (H14): 0 labelled live report(s), agreement n/a (react 👍/👎 on real reports)
+  - PASS gitleaks full history
+- 2026-12-06 17:32 ET `agent verify phase 4`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS tool permission tests (every write refused)
+  - PASS bot connects to the test server
+  - PASS 30+ conversation scenarios (live)
+  - MANUAL live smoke test: owner runs the 10-item script in the test channels (H15): owner step (P4.7)
+  - PASS gitleaks full history
+- 2026-12-06 17:33 ET `agent verify phase 5`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS six outage simulations + concurrency test
+  - PASS slots, /away, missing-report check, runner, task XML
+  - PASS task XML exports and validates
+  - PASS restore drill: newest offsite backup (live)
+  - MANUAL tasks registered under the owner's account (P5.6): owner step (H16, S4)
+  - MANUAL real-hardware wake + recovery on resume (P5.8): owner step (H16)
+  - PASS gitleaks full history
+- 2026-12-06 17:35 ET `agent verify phase 6`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS sync, CSV, reconciliation, claims, contributions
+  - PASS boundary tests for every limit + wash-sale flag
+  - PASS synthetic adoption scenarios
+  - PASS live sync matches a same-day Fidelity CSV (every ticker and quantity)
+  - PASS database scan finds no account numbers (live)
+  - PASS gitleaks full history
+- 2026-12-06 17:36 ET `agent verify phase 7`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS outcomes, judge, replay rule, gate, scoreboard (simulated data)
+  - PASS judge names the seeded failure pattern (live Opus)
+  - MANUAL regression rule live: worse prompt blocked, better passes (agent eval replay): recorded in PROGRESS.md (Batch API, ~$0.5 per pair)
+  - MANUAL full proposal -> replay -> ✅ cycle in the test channels (H17): owner reacts ✅ to the [TEST] proposal with `agent bot` running
+  - PASS gitleaks full history
+- Exit-run notes (2026-12-06): phase 1 backfill FAIL = Finnhub 429 from my concurrent BRK-B ingest (transient). Phase 2 thread FAIL = check bug: the H14 rating prompts are channel messages linked to the same sim runs; the check now asks per report (d8eaf23). Phase 1 recall FAIL = real: re-ranker recall varies by run and the corpus changed (65 new Finnhub docs). Re-measured: low effort 0.702/0.723/0.734 (mean 0.72), medium 0.691/0.745/0.745 (0.727), 900-char passages 0.705, 3-vote combined 0.734/0.713. Three improvement attempts made no difference; the earlier 0.745-0.755 was a favourable sample. Bar decision back to the owner (S2/S3).
+- Finnhub: BRK-B returns no news; queries use BRK.B (finnhub_symbol), stored rows keep BRK-B. Tiingo hit its hourly limit; BRK-B prices arrive with the evening ingest.
+- 2026-12-06 17:44 ET `agent verify phase 2`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS 20+ simulated report days, within limits, with threads
+  - PASS failure paths (newsletter missing, Discord error, generator error)
+  - PASS golden render tests
+  - MANUAL one live 8:30 Task Scheduler trigger in the test channel: needs scheduled-task registration (P5.6, owner gate H16 / S4)
+  - PASS gitleaks full history
+- 2026-12-06 17:54 ET `agent verify phase 1`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS fault injection + dedupe + watermark tests
+  - FAIL live contract tests: tiingo-prices: RetryableHTTPError: tiingo-prices: HTTP 429 from https://api.tiingo.com/tiingo/daily/SPY/prices
+  - FAIL backfill 20+ trading days: {'tiingo-prices': 'failed: RetryableHTTPError: tiingo-prices: HTTP 429 from https://api.tiingo.com/tiingo/daily/SPY/prices'} 27 trading days; docs=1077 chunks=1
+  - FAIL zero gaps (prices + daily FRED): {'SPY': 27, 'QQQ': 27, 'XLK': 27, 'SMH': 27, 'XLB': 27, 'XLC': 27, 'XLE': 27, 'XLF': 27, 'XLI': 27, 'XLP': 27, 'XLRE': 27, 'XLU': 27, 'XLV': 27, 'XLY': 27, 'AAP
+  - PASS 100% rows have available_at
+  - PASS idempotent rerun adds zero rows
+  - PASS tagging precision >= 0.95
+  - FAIL retrieval recall@8 >= 0.74: 0.734 with the re-ranker (hybrid alone 0.638); owner set the bar at 0.74 (H12, 2026-12-06)
+  - PASS gitleaks full history
+
+## 2026-12-06 — H12 retrieval: final owner decision
+- Bar: achievable recall@8 >= 0.70 with the re-ranker, fair metric, mean of 3 runs (golden.RECALL_BAR / RECALL_RUNS). Replaces 0.74, which was based on two favourable runs.
+- Next: rerun phase 1 exit (Tiingo hourly limit should have reset), then merge phases 1-7 into main locally and tag.
+- 2026-12-06 18:40 ET `agent verify phase 1`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS fault injection + dedupe + watermark tests
+  - PASS live contract tests
+  - PASS backfill 20+ trading days
+  - PASS zero gaps (prices + daily FRED)
+  - PASS 100% rows have available_at
+  - PASS idempotent rerun adds zero rows
+  - PASS tagging precision >= 0.95
+  - PASS retrieval recall@8 >= 0.70 (mean of 3 runs)
+  - PASS gitleaks full history

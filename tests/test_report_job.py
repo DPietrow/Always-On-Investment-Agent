@@ -99,7 +99,7 @@ def test_newsletter_present_posts_without_banner(conn):
     run = conn.execute(
         "SELECT prompt_version, model, packet_hash, cost_usd FROM agent.runs"
     ).fetchone()
-    assert run[0] == "v4" and run[1] == "claude-sonnet-5-5" and run[2] and float(run[3]) > 0
+    assert run[0] == "v5" and run[1] == "claude-sonnet-5-5" and run[2] and float(run[3]) > 0
     assert deps.outbox.threads[0][1].startswith(f"[SIM] Report {DAY} · run ")
     thread = conn.execute("SELECT thread_id, run_id FROM agent.messages").fetchone()
     assert (
@@ -233,3 +233,46 @@ def test_production_roles_reader_job_evaluator_scores(conn, role_dsn):
         pytest.raises(psycopg.errors.InsufficientPrivilege),
     ):
         reader.execute("DELETE FROM agent.verifier_scores")
+
+
+def _l2_data(inj=5, attempts=()):
+    from agent.evals.verifier_l2 import parse_l2
+
+    data = {d: {"score": 5, "evidence": "ok"} for d in ("groundedness", "reasoning", "calibration")}
+    data["injection_check"] = {"score": inj, "evidence": "e"}
+    data["injection_attempts"] = list(attempts)
+    return parse_l2(json.dumps(data))
+
+
+def test_layer2_scores_after_posting(conn):
+    _newsletter(conn, at_et(DAY, 8, 15))
+    deps = _deps()
+    deps.l2 = lambda report, packet: _l2_data()
+    assert _run(conn, SimClock(at_et(DAY, 8, 30)), deps).status == "success"
+    dims = {
+        r[0] for r in conn.execute("SELECT check_name FROM agent.verifier_scores WHERE layer = 2")
+    }
+    assert dims == {"groundedness", "reasoning", "calibration", "injection_check"}
+    assert not any(ch == "log" for ch, _ in deps.outbox.posts)  # all passed: nothing to flag
+
+
+def test_layer2_flags_injection_in_log(conn):
+    _newsletter(conn, at_et(DAY, 8, 15))
+    deps = _deps()
+    deps.l2 = lambda report, packet: _l2_data(inj=2, attempts=["c7"])
+    _run(conn, SimClock(at_et(DAY, 8, 30)), deps)
+    logs = [t for ch, t in deps.outbox.posts if ch == "log"]
+    assert logs and "possible injection attempts" in logs[-1] and "FAILED" in logs[-1]
+
+
+def test_layer2_failure_keeps_the_report(conn):
+    _newsletter(conn, at_et(DAY, 8, 15))
+    deps = _deps()
+
+    def broken(report, packet):
+        raise RuntimeError("Opus unavailable")
+
+    deps.l2 = broken
+    assert _run(conn, SimClock(at_et(DAY, 8, 30)), deps).status == "success"
+    assert any(ch == "daily_report" for ch, _ in deps.outbox.posts)
+    assert "Layer 2 scoring" in [t for ch, t in deps.outbox.posts if ch == "log"][-1]

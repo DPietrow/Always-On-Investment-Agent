@@ -41,6 +41,15 @@ def _fred(cfg, clock, start, end):
     )
 
 
+@factory("etf-holdings")
+def _etf_holdings(cfg, clock, start, end):
+    from agent.inbox.sources.etf_holdings import EtfHoldings, edgar_loader
+
+    return EtfHoldings(
+        cfg.universe.discovery_etfs, cfg.universe.discovery_top_n, edgar_loader(cfg.sec.user_agent)
+    )
+
+
 @factory("tiingo-prices")
 def _tiingo(cfg, clock, start, end):
     from agent.inbox.sources.tiingo import RATE, TiingoPrices

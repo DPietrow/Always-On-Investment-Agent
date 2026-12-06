@@ -73,8 +73,14 @@ def run_job(
             (name, ctx.mode, ctx.clock.now()),
         ).fetchone()[0]
         ctx.conn.commit()
+        from agent import spend
+
+        job_token = spend.CURRENT_JOB.set(name)  # LLM spend inside the job is tagged with it
         try:
-            watermark = registry[name](ctx)
+            try:
+                watermark = registry[name](ctx)
+            finally:
+                spend.CURRENT_JOB.reset(job_token)
         except Exception as exc:
             ctx.conn.rollback()
             err = _short_error(exc)

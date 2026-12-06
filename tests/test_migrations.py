@@ -23,7 +23,12 @@ EXPECTED = {
     "core.securities": "ticker cik name available_at",
     "core.company_profile": "ticker sic sic_description sector_etf available_at",
     "core.listings": "ticker first_date source available_at",
+    "core.universe_members": "etf ticker weight rank reporting_period available_at",
     "agent.packets": "packet_hash run_date as_of body created_at",
+    "agent.llm_spend": "spend_id at job_name model tokens_in tokens_out cost_usd batch",
+    "agent.shadow_outcomes": (
+        "run_id ticker horizon benchmark ticker_return benchmark_return excess measured_at"
+    ),
     "agent.trade_claims": (
         "claim_id source source_msg_id ticker side claimed_at status syncs_seen txn_id resolved_at"
     ),
@@ -32,6 +37,9 @@ EXPECTED = {
     "available_at",
     "core.broker_txns": "txn_id account_alias trade_date action ticker quantity price amount "
     "available_at",
+    # view (0023): weights only, no quantities or dollar amounts
+    "core.portfolio_weights": "as_of available_at account_alias ticker weight "
+    "avg_cost_per_share unrealized_return",
     "text.documents": "doc_id raw_id source doc_type published_at available_at known_at title "
     "trust_tier cluster_id",
     "text.doc_tickers": "doc_id ticker relevance",

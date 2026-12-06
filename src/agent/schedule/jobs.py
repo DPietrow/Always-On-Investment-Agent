@@ -173,6 +173,15 @@ JOBS: tuple[JobSpec, ...] = (
         "judge-weekly", 18, 0, sundays, 6 * H, "evaluator", "change proposals and themes digest"
     ),
     JobSpec(
+        "cost-report",
+        20,
+        0,
+        every_day,
+        3 * H,
+        "evaluator",
+        "LLM spend: budget alerts (50/80/100%) daily, weekly summary on Sundays; #log + e-mail",
+    ),
+    JobSpec(
         "sync-portfolio",
         19,
         0,

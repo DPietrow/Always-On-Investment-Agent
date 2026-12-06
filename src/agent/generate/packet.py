@@ -23,7 +23,7 @@ from agent.generate.screen import ScreenResult, screen
 from agent.inbox.retrieval import search
 from agent.schedule import calendar as cal
 
-PACKET_VERSION = 2  # v2: portfolio checks (weights only) per candidate
+PACKET_VERSION = 3  # v2: portfolio checks (weights only); v3: independent_sources, pick_eligible
 MAX_CANDIDATES = 8
 MAX_EXCERPTS = 8
 EXCERPT_CHARS = 900
@@ -55,7 +55,10 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def excerpts_for(conn, embedder, r: ScreenResult, as_of: dt.datetime) -> list[dict]:
+def excerpts_for(conn, embedder, r: ScreenResult, as_of: dt.datetime, reranker=None) -> list[dict]:
+    """``reranker(query, hits, k)``: optional LLM re-ranking of a larger pool (H12)."""
+    from agent.inbox.rerank import POOL
+
     query = f"{r.name or r.ticker} demand outlook margins risks guidance"
     hits = search(
         conn,
@@ -64,8 +67,10 @@ def excerpts_for(conn, embedder, r: ScreenResult, as_of: dt.datetime) -> list[di
         as_of,
         [r.ticker],
         since=as_of - dt.timedelta(days=EXCERPT_DAYS),
-        k=MAX_EXCERPTS * 2,
+        k=POOL if reranker else MAX_EXCERPTS * 2,
     )
+    if reranker is not None:
+        hits = reranker(query, hits, MAX_EXCERPTS * 2)
     out, seen_clusters = [], set()
     meta = {
         row[0]: row[1:]
@@ -274,9 +279,19 @@ def portfolio_checks(conn, cfg: AppConfig, results: list[ScreenResult], as_of: d
 
 
 def build_packet(
-    conn: psycopg.Connection, cfg: AppConfig, embedder, as_of: dt.datetime, run_date: dt.date
+    conn: psycopg.Connection,
+    cfg: AppConfig,
+    embedder,
+    as_of: dt.datetime,
+    run_date: dt.date,
+    reranker=None,
 ) -> Packet:
-    results = screen(conn, cfg.universe.tickers, as_of, cfg.policy)
+    from agent.inbox.discovery import expand
+
+    universe = expand(
+        conn, cfg.universe.tickers, as_of, getattr(cfg.universe, "discovery_top_n", None)
+    )
+    results = screen(conn, universe, as_of, cfg.policy)
     port_ctx, checks_by_ticker = portfolio_checks(conn, cfg, results, as_of)
     for r in results:  # P6.4: concentration / portfolio-beta limits exclude a candidate too
         pc = checks_by_ticker.get(r.ticker)
@@ -285,6 +300,8 @@ def build_packet(
     passed = [r for r in results if r.passed][:MAX_CANDIDATES]
     candidates = []
     for r in passed:
+        excerpts = excerpts_for(conn, embedder, r, as_of, reranker)
+        sources = len({e["cluster_id"] for e in excerpts})
         candidates.append(
             {
                 "ticker": r.ticker,
@@ -293,7 +310,10 @@ def build_packet(
                 "metrics": asdict(r.metrics),
                 "score": r.score,
                 "signals": r.signals,
-                "excerpts": excerpts_for(conn, embedder, r, as_of),
+                "excerpts": excerpts,
+                # a pick needs >= 2 independent sources (clusters); computed here, not by the LLM
+                "independent_sources": sources,
+                "pick_eligible": sources >= 2,
                 # weights in the taxable account after a typical-size pick (never dollars)
                 "position": checks_by_ticker[r.ticker].for_packet()
                 if r.ticker in checks_by_ticker

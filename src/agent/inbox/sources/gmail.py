@@ -25,9 +25,30 @@ from agent.inbox.sources import Payload
 from agent.inbox.sources.timing import from_unix
 
 LABEL = "investments"
-SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
+SCOPES = [
+    "https://www.googleapis.com/auth/gmail.readonly",  # newsletters (label:investments)
+    "https://www.googleapis.com/auth/gmail.send",  # owner notifications (PR ready for review)
+]
+# Account mail (trade confirmations, statements, tax forms, transfers, security notices) is
+# personal data, not research: it is skipped at fetch, so it never reaches the raw store, even
+# if the owner's Gmail filter files it under the label (H15, 2026-12-06).
+ACCOUNT_MAIL = re.compile(
+    r"trade confirmation|confirmation of (your )?trade|order (has been |was )?(executed|filled)"
+    r"|your (order|trade|transaction)s?\b|statements? (is |are )?(now )?(ready|available)"
+    r"|\b(?:(?:account|brokerage|monthly|quarterly|annual)\s|e-?)statement"
+    r"|tax (form|document)s?|\b1099\b|\b5498\b"
+    r"|(deposit|withdrawal|transfer|contribution|distribution)s? (received|confirmation|complete"
+    r"|completed|processed|scheduled)"
+    r"|dividend (paid|received|was paid)|security alert|verify your|verification code"
+    r"|sign-?in (attempt|alert)|password (reset|change)|login alert|new device",
+    re.IGNORECASE,
+)
 TOKEN_SECRET = "gmail-token"  # noqa: S105 - Credential Manager entry name, not a secret
 log = structlog.get_logger()
+
+
+def is_account_mail(subject: str) -> bool:
+    return bool(ACCOUNT_MAIL.search(subject or ""))
 
 
 def build_query(after: dt.date) -> str:
@@ -100,6 +121,7 @@ class GmailNewsletters:
 
     def __init__(self, client: GmailClient, start: dt.date) -> None:
         self.client, self.start = client, start
+        self.skipped_account_mail = 0
 
     def fetch(self, since: str | None, clock: Clock) -> Iterator[Payload]:
         after = self.start
@@ -113,6 +135,9 @@ class GmailNewsletters:
             msg = self.client.get(mid)
             if "internalDate" not in msg or "payload" not in msg:
                 raise SourceError("gmail: message has unexpected shape")
+            if is_account_mail(header(msg, "Subject")):
+                self.skipped_account_mail += 1  # count only: never log personal mail
+                continue
             received = from_unix(int(msg["internalDate"]) / 1000)
             yield Payload(
                 self.name,

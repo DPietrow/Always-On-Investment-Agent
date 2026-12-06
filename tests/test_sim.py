@@ -38,6 +38,7 @@ def test_schedule_order_on_a_contribution_eve():
         ("18:00", "ingest-evening"),
         ("19:00", "sync-portfolio"),
         ("19:30", "buy-candidates"),
+        ("20:00", "cost-report"),
         ("23:00", "memory-consolidate"),
     ]
 
@@ -49,6 +50,7 @@ def test_weekend_and_holiday_schedule():
         "backup-offsite",
         "judge-weekly",
         "sync-portfolio",
+        "cost-report",
         "memory-consolidate",
     ]
     good_friday = [d.name for d in due_between(D(2026, 4, 3), D(2026, 4, 3))]

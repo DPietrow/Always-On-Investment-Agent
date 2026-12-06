@@ -16,7 +16,14 @@ from agent.inbox import chunking
 from agent.inbox.embed import Embedder
 from agent.inbox.sources.gmail import clean_text, message_html, sender_name
 from agent.inbox.sources.roic import parse_turns
-from agent.inbox.tagging import Resolver, Universe, store_tags, tag_text
+from agent.inbox.tagging import (
+    Resolver,
+    Universe,
+    apply_about_caps,
+    news_demotions,
+    store_tags,
+    tag_text,
+)
 from agent.jobs import JobContext, run_job
 
 JOB = "index-text"
@@ -81,12 +88,31 @@ def index_documents(
     resolver: Resolver | None,
     limit: int = 500,
     stats: IndexStats | None = None,
+    judge=None,
 ) -> IndexStats:
+    """``judge``: SubjectJudge deciding which headline company is the subject (None: rule)."""
     stats = stats or IndexStats()
+    names = dict(conn.execute("SELECT ticker, name FROM core.securities").fetchall())
     for row in list(pending_documents(conn, limit)):
         text, chunks = document_chunks(row)
         result = tag_text(f"{row['title'] or ''}\n{text}", uni, resolver)
-        store_tags(conn, row["doc_id"], result)
+        passing = (
+            news_demotions(row["title"], result, uni, resolver)
+            if row["doc_type"] == "news"
+            else set()
+        )
+        store_tags(conn, row["doc_id"], result, passing)
+        apply_about_caps(
+            conn,
+            row["doc_id"],
+            row["doc_type"],
+            row["title"],
+            row["payload"],
+            uni,
+            resolver,
+            names,
+            judge,
+        )
         stats.tagged += len(result.mentions)
         if not chunks:  # e.g. an empty transcript: record a placeholder so it isn't retried
             chunks = [chunking.Chunk(0, f"[{row['doc_type']}]", row["title"] or "(empty)")]
@@ -122,10 +148,73 @@ def run_index(
     resolver: Resolver | None,
     limit: int = 500,
     stats: IndexStats | None = None,
+    judge=None,
 ):
     stats = stats if stats is not None else IndexStats()
 
     def handler(c: JobContext) -> None:
-        index_documents(c.conn, embedder, uni, resolver, limit, stats)
+        index_documents(c.conn, embedder, uni, resolver, limit, stats, judge)
 
     return run_job(JOB, ctx, {JOB: handler})
+
+
+def retag_documents(
+    conn: psycopg.Connection,
+    uni: Universe,
+    resolver: Resolver | None,
+    stats: IndexStats,
+    judge=None,
+) -> IndexStats:
+    """Re-tag every indexed document with the current tagger (chunks are kept): rule/model tags
+    are recomputed, and news-feed labels are re-checked against the headline and summary."""
+    from agent.inbox.tagging import MIN_TAG_RELEVANCE, feed_tag_relevance
+
+    cur = conn.cursor(row_factory=psycopg.rows.dict_row)
+    rows = cur.execute(
+        """SELECT d.doc_id, d.doc_type, d.title, d.published_at, d.source, r.payload,
+                  array_agg(t.ticker ORDER BY t.relevance DESC, t.ticker)
+                    FILTER (WHERE t.ticker IS NOT NULL) AS tickers
+           FROM text.documents d JOIN raw.documents r USING (raw_id)
+           LEFT JOIN text.doc_tickers t USING (doc_id)
+           GROUP BY d.doc_id, r.payload ORDER BY d.doc_id"""
+    ).fetchall()
+    names = dict(conn.execute("SELECT ticker, name FROM core.securities").fetchall())
+    for row in rows:
+        doc_id = row["doc_id"]
+        if row["source"].startswith("finnhub:"):
+            item = (row["payload"] or {}).get("item") or {}
+            headline = item.get("headline") or ""
+            text = headline + "\n" + (item.get("summary") or "")
+            for (t,) in conn.execute(
+                "SELECT ticker FROM text.doc_tickers WHERE doc_id = %s AND relevance >= 1.0",
+                (doc_id,),
+            ).fetchall():
+                rel = feed_tag_relevance(t, names.get(t), text, headline)
+                if rel < 1.0:  # summary-only (MENTION) or never named (FEED_ONLY)
+                    conn.execute(
+                        "UPDATE text.doc_tickers SET relevance = %s WHERE doc_id = %s"
+                        " AND ticker = %s",
+                        (rel, doc_id, t),
+                    )
+        conn.execute(
+            # rule/model tags only (0.7-0.9); relevance is a float4, so never compare it to
+            # FEED_ONLY exactly (0.3 stored as 0.30000001 was deleted with the tags)
+            "DELETE FROM text.doc_tickers WHERE doc_id = %s AND relevance >= %s"
+            " AND relevance < 0.95",
+            (doc_id, MIN_TAG_RELEVANCE),
+        )
+        text, _ = document_chunks(row)
+        result = tag_text(f"{row['title'] or ''}\n{text}", uni, resolver)
+        passing = (
+            news_demotions(row["title"], result, uni, resolver)
+            if row["doc_type"] == "news"
+            else set()
+        )
+        store_tags(conn, doc_id, result, passing)
+        apply_about_caps(
+            conn, doc_id, row["doc_type"], row["title"], row["payload"], uni, resolver, names, judge
+        )
+        stats.tagged += len(result.mentions)
+        stats.documents += 1
+        conn.commit()
+    return stats

@@ -46,12 +46,12 @@ class Scripted:
 
 
 @pytest.fixture
-def env(migrated_dsn, reader_dsn):
+def env(migrated_dsn, reader_dsn, chat_dsn):
     with psycopg.connect(migrated_dsn) as c:
         c.execute("TRUNCATE agent.memory_items, agent.runs CASCADE")
         c.commit()
     with psycopg.connect(reader_dsn) as writer:
-        yield ToolContext(reader_dsn, AS_OF), writer, migrated_dsn
+        yield ToolContext(chat_dsn, AS_OF), writer, migrated_dsn
 
 
 @pytest.mark.db

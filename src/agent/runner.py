@@ -20,7 +20,7 @@ from agent.schedule import checks, slots
 from agent.schedule.jobs import JOBS, JobSpec
 
 MORNING_SOURCES = ("fred", "finnhub")
-EVENING_SOURCES = ("sec-tickers", "tiingo-prices", "edgar", "finnhub", "roic")
+EVENING_SOURCES = ("sec-tickers", "etf-holdings", "tiingo-prices", "edgar", "finnhub", "roic")
 NEWSLETTER_SOURCES = ("gmail",)
 LOG_ROLE = {  # connection role for each job's run_job log (and its main work)
     "maintenance": "scheduler",
@@ -37,6 +37,7 @@ LOG_ROLE = {  # connection role for each job's run_job log (and its main work)
     "cash-check": "broker_sync",
     "judge-weekly": "evaluator",
     "calibrate-monthly": "evaluator",
+    "cost-report": "evaluator",
 }
 
 
@@ -78,7 +79,7 @@ def _pipeline(rt: Runtime, ctx: JobContext, sources: tuple[str, ...]) -> str | N
     from agent.inbox.signals import compute_all
     from agent.inbox.sources import IngestStats, ingest
     from agent.inbox.sources.registry import build
-    from agent.inbox.tagging import LLMResolver, Universe
+    from agent.inbox.tagging import LLMResolver, SubjectJudge, Universe
     from agent.llm import AnthropicLLM
 
     failed = []
@@ -93,7 +94,8 @@ def _pipeline(rt: Runtime, ctx: JobContext, sources: tuple[str, ...]) -> str | N
             failed.append(f"{name}: {res.error}")
     uni = Universe.from_db(ctx.conn, prior=rt.cfg.universe.tickers)
     resolver = LLMResolver(AnthropicLLM(), ctx.conn, rt.clock)
-    index_documents(ctx.conn, Embedder(), uni, resolver, limit=2000)
+    judge = SubjectJudge(AnthropicLLM(), ctx.conn, rt.clock)
+    index_documents(ctx.conn, Embedder(), uni, resolver, limit=2000, judge=judge)
     cluster_documents(ctx.conn)
     compute_all(ctx.conn, rt.cfg.universe.tickers, rt.clock.now())
     ctx.conn.commit()
@@ -119,13 +121,41 @@ def _offsite(rt: Runtime, ctx: JobContext) -> None:
     )
 
 
+def _layer2(rt: Runtime):
+    """Layer 2 scorer with its own budget-guarded client (not essential: it stops at the cap,
+    the report doesn't)."""
+    from agent.evals.verifier_l2 import verify_l2
+    from agent.llm import AnthropicLLM, LLMClient
+
+    client = LLMClient(AnthropicLLM(), "verifier-l2", False, rt.cfg.llm.monthly_budget_usd)
+    return lambda report, packet: verify_l2(client, report, packet)
+
+
+def _reranker(rt: Runtime):
+    """Haiku re-ranking for report excerpts (non-essential: at the budget cap it stops and the
+    hybrid order is used)."""
+    from agent.inbox.rerank import rerank
+    from agent.llm import AnthropicLLM, LLMClient
+
+    client = LLMClient(AnthropicLLM(), "rerank", False, rt.cfg.llm.monthly_budget_usd)
+    return lambda query, hits, k: rerank(client, query, hits, k)
+
+
 def _report(rt: Runtime, ctx: JobContext) -> None:
     from agent.generate.report_job import ReportDeps, run_report
     from agent.inbox.embed import Embedder
     from agent.llm import AnthropicLLM, LLMClient
 
     llm = LLMClient(AnthropicLLM(), "report", False, rt.cfg.llm.monthly_budget_usd)
-    deps = ReportDeps(rt.cfg, Embedder(), llm, rt.outbox(), scores_dsn=rt.dsn("evaluator"))
+    deps = ReportDeps(
+        rt.cfg,
+        Embedder(),
+        llm,
+        rt.outbox(),
+        scores_dsn=rt.dsn("evaluator"),
+        l2=_layer2(rt),
+        reranker=_reranker(rt),
+    )
     ctx.extra["run_id"] = run_report(ctx, deps)
 
 
@@ -198,11 +228,117 @@ def _buy_candidates(rt: Runtime, ctx: JobContext) -> None:
     from agent.llm import AnthropicLLM, LLMClient
 
     llm = LLMClient(AnthropicLLM(), "buy-candidates", False, rt.cfg.llm.monthly_budget_usd)
-    deps = ReportDeps(rt.cfg, Embedder(), llm, rt.outbox(), scores_dsn=rt.dsn("evaluator"))
+    deps = ReportDeps(
+        rt.cfg,
+        Embedder(),
+        llm,
+        rt.outbox(),
+        scores_dsn=rt.dsn("evaluator"),
+        l2=_layer2(rt),
+        reranker=_reranker(rt),
+    )
     ctx.extra["run_id"] = run_report(ctx, deps, kind="buy-candidates")
 
 
+def _judge_weekly(rt: Runtime, ctx: JobContext) -> None:
+    """P7.2-P7.4: judge -> replay (Batch API) -> #proposals (owner ✅ approves in the bot)."""
+    from agent.evals import gate, judge, replay
+    from agent.evals.outcomes import measure_all
+    from agent.llm import AnthropicLLM, LLMClient, load_prompt
+
+    measure_all(ctx.conn, rt.clock.now())  # outcome summaries the judge reads
+    llm = LLMClient(AnthropicLLM(), "judge-weekly", False, rt.cfg.llm.monthly_budget_usd)
+    pid, prop, note = judge.run_judge(ctx.conn, llm, rt.clock.now())
+    ctx.extra["judge"] = note
+    if pid is None:
+        return
+    import tempfile
+    from pathlib import Path
+
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "generator.md").write_text(prop.new_text, encoding="utf-8")
+    verdict = replay.replay(
+        ctx.conn,
+        load_prompt("generator"),
+        load_prompt("generator", tmp),
+        prop.target.split()[0].lower(),
+        replay.batched(llm, rt.clock),
+    )
+    gate.record_verdict(ctx.conn, pid, verdict, rt.clock.now())
+    diagnosis = ctx.conn.execute(
+        "SELECT diagnosis FROM agent.change_proposals WHERE proposal_id = %s", (pid,)
+    ).fetchone()[0]
+    channels = getattr(rt.outbox(), "channels", None)
+    gate.post_proposal(
+        rt.outbox(),
+        rt.dsn("agent_reader"),
+        channels.proposals if channels else "proposals",
+        pid,
+        diagnosis,
+        prop.diff,
+        verdict,
+        rt.clock.now(),
+    )
+    ctx.extra["usage"] = {"tokens": llm.usage["tokens"], "cost_usd": llm.usage["cost_usd"]}
+
+
+def _calibrate_monthly(rt: Runtime, ctx: JobContext) -> None:
+    """P7.5: outcomes, then last month's scoreboard and verifier calibration (no LLM)."""
+    from agent.clock import at_et
+    from agent.evals import scoreboard as sb
+    from agent.evals.outcomes import measure_all
+
+    now = rt.clock.now()
+    measure_all(ctx.conn, now)
+    first = now.date().replace(day=1)
+    prev = (first - dt.timedelta(days=1)).replace(day=1)
+    start, end = at_et(prev, 0), at_et(first, 0)
+    cal_ = sb.calibration(ctx.conn, start, end)
+    # posts of last month mostly reach the 1-month checkpoint during this month: report the
+    # month before that at 1m, so every arm has resolved outcomes
+    prev2 = (prev - dt.timedelta(days=1)).replace(day=1)
+    arms, spy = sb.scoreboard(
+        ctx.conn, rt.cfg.broker.taxable_alias, at_et(prev2, 0), at_et(prev, 0), now, "1m"
+    )
+    rt.outbox().post("daily_report", sb.render(f"{prev2:%Y-%m}", cal_, arms, spy, "1m"))
+
+
+def _cost_report(rt: Runtime, ctx: JobContext) -> str:
+    """Budget alerts (each threshold once a month) every day; the weekly summary on Sundays.
+    Both go to #log and by e-mail. Returns the alert watermark for next time."""
+    from agent import costs
+
+    now = rt.clock.now()
+    budget = rt.cfg.llm.monthly_budget_usd
+    last = ctx.conn.execute(
+        "SELECT watermark FROM agent.job_runs WHERE job_name = 'cost-report'"
+        " AND status = 'success' ORDER BY job_run_id DESC LIMIT 1"
+    ).fetchone()
+    alerted = costs.parse_alerted(last[0] if last else None, now)
+    mtd = costs.month_to_date(ctx.conn, now)
+    messages = []
+    for t in costs.crossed(mtd, budget, alerted):
+        messages.append(("LLM budget alert", costs.alert_text(mtd, budget, t)))
+        alerted.add(t)
+    if now.weekday() == 6:  # Sunday: the weekly summary
+        s = costs.summary(ctx.conn, now - dt.timedelta(days=7), now, budget)
+        messages.append(("Weekly LLM cost report", costs.render(s)))
+    for subject, text in messages:
+        rt.outbox().post("log", text)
+        notify = rt.extra.get("notify")
+        if notify is None:
+            from agent.notify import send_email as notify
+        try:
+            notify(subject, text.replace("**", ""))
+        except Exception as e:
+            rt.outbox().post("log", f"(cost e-mail not sent: {str(e)[:150]})")
+    return costs.watermark(now, alerted)
+
+
 HANDLERS: dict[str, Callable[[Runtime, JobContext], object]] = {
+    "cost-report": _cost_report,
+    "calibrate-monthly": _calibrate_monthly,
+    "judge-weekly": _judge_weekly,
     "cash-check": _cash_check,
     "buy-candidates": _buy_candidates,
     "sync-portfolio": _sync_portfolio,

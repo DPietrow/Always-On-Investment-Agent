@@ -74,3 +74,16 @@ def test_discord_errors_raise():
     http = HttpClient("discord", transport=httpx.MockTransport(handler), clock=SystemClock())
     with pytest.raises(OutboxError, match="403"):
         DiscordOutbox("t", CH, http).post("log", "hi")
+
+
+def test_only_this_repos_pull_request_links_survive():
+    from agent.outbox import sanitize
+
+    ok = "https://github.com/DPietrow/Always-On-Investment-Agent/pull/12"
+    assert sanitize(f"PR: {ok}") == f"PR: {ok}"
+    for bad in (
+        "https://github.com/evil/Always-On-Investment-Agent/pull/1",
+        "https://github.com/DPietrow/Always-On-Investment-Agent/pull/1/files?x=evil.com",
+        "https://free-picks.example/claim",
+    ):
+        assert "[link removed]" in sanitize(f"see {bad}")

@@ -54,10 +54,15 @@ class TiingoPrices:
     ) -> None:
         self.tickers, self.token, self.http = list(tickers), token, http
         self.start, self.end = start, end
+        self.discovery = end is None  # live runs add the discovery universe; backfills are exact
         self._last: dict[str, dt.date] = {}
         self.skipped: list[str] = []
 
     def bind(self, conn: psycopg.Connection) -> None:
+        if self.discovery:
+            from agent.inbox.discovery import expand
+
+            self.tickers = expand(conn, self.tickers)
         rows = conn.execute(
             "SELECT ticker, max(date) FROM core.prices_daily WHERE ticker = ANY(%s) GROUP BY 1",
             (self.tickers,),

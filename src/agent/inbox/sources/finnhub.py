@@ -47,6 +47,13 @@ REC_KEYS = ("strongBuy", "buy", "hold", "sell", "strongSell")
 log = structlog.get_logger()
 
 
+def finnhub_symbol(ticker: str) -> str:
+    """Finnhub spells share classes with a dot (BRK.B); the rest of the system uses the SEC
+    hyphen (BRK-B), which Finnhub accepts but answers with no news. Stored rows keep BRK-B."""
+    base, sep, cls = ticker.partition("-")
+    return f"{base}.{cls}" if sep and len(cls) == 1 and base.isalpha() else ticker
+
+
 class FinnhubSource:
     name = "finnhub"
 
@@ -62,6 +69,12 @@ class FinnhubSource:
         self.start, self.end = start, end
         self.skipped: list[str] = []
 
+    def bind(self, conn: psycopg.Connection) -> None:
+        if self.end is None:  # live runs add the discovery universe; backfills are exact
+            from agent.inbox.discovery import expand
+
+            self.tickers = expand(conn, self.tickers)
+
     def _get(self, path: str, **params):
         return self.http.get_json(
             f"{BASE}{path}", params=params, headers={"X-Finnhub-Token": self.token}
@@ -71,7 +84,7 @@ class FinnhubSource:
         """Like _get, but a per-symbol 403/404 (free tier has no access, e.g. mutual funds or
         some ETFs) is recorded as skipped instead of failing the whole run."""
         try:
-            return self._get(path, symbol=ticker, **params)
+            return self._get(path, symbol=finnhub_symbol(ticker), **params)
         except SourceError as e:
             if e.status in (403, 404):
                 self.skipped.append(f"{ticker}{path}")
@@ -206,11 +219,12 @@ class FinnhubSource:
 
     def relink(self, conn: psycopg.Connection, raw_id: int, payload: Payload) -> None:
         if payload.body.get("kind") == "news":
+            t = payload.meta["ticker"]
             conn.execute(
                 "INSERT INTO text.doc_tickers (doc_id, ticker, relevance)"
-                " SELECT doc_id, %s, 1.0 FROM text.documents WHERE raw_id = %s"
+                " SELECT doc_id, %s, %s FROM text.documents WHERE raw_id = %s"
                 " ON CONFLICT DO NOTHING",
-                (payload.meta["ticker"], raw_id),
+                (t, _feed_relevance(conn, t, payload.body["item"]), raw_id),
             )
 
     def _norm_news(self, conn, raw_id, payload, fetched_at) -> None:
@@ -228,10 +242,11 @@ class FinnhubSource:
                 item["headline"],
             ),
         ).fetchone()[0]
+        t = payload.meta["ticker"]
         conn.execute(
-            "INSERT INTO text.doc_tickers (doc_id, ticker, relevance) VALUES (%s, %s, 1.0)"
+            "INSERT INTO text.doc_tickers (doc_id, ticker, relevance) VALUES (%s, %s, %s)"
             " ON CONFLICT DO NOTHING",
-            (doc_id, payload.meta["ticker"]),
+            (doc_id, t, _feed_relevance(conn, t, item)),
         )
 
     def _snapshot_rows(self, payload: Payload, fetched_at: dt.datetime):
@@ -263,3 +278,15 @@ class FinnhubSource:
             for key, value in data["metric"].items():
                 if value is not None:
                     yield (t, today, f"metric_{key}", "snapshot", value, None, fetched_at)
+
+
+def _feed_relevance(conn: psycopg.Connection, ticker: str, item: dict) -> float:
+    """Finnhub files loosely related stories under a ticker (a UPS story under AMZN): the label
+    counts as a tag only if the headline or summary names the ticker or the company."""
+    from agent.inbox.tagging import feed_tag_relevance
+
+    row = conn.execute("SELECT name FROM core.securities WHERE ticker = %s", (ticker,)).fetchone()
+    headline = item.get("headline") or ""
+    text = headline + "\n" + (item.get("summary") or "")
+    # headline names it: a tag; summary only: a passing mention; neither: a feed-only link
+    return feed_tag_relevance(ticker, row[0] if row else None, text, headline)

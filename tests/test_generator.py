@@ -169,7 +169,7 @@ def test_generate_uses_packet_and_feedback():
     backend = Backend("Here you go:\n" + json.dumps(GOOD))
     client = LLMClient(backend, "report", True, 45.0)
     report, prompt = generate(client, PACKET, feedback="- citation c999 not in packet")
-    assert report.items[0].ticker == "EXM" and prompt.version == "v4"
+    assert report.items[0].ticker == "EXM" and prompt.version == "v5"
     assert "<packet>" in backend.users[0] and "c999 not in packet" in backend.users[0]
     assert client.usage["cost_usd"] > 0
 
@@ -183,3 +183,15 @@ def test_refusal_raises():
 def test_user_message_fences_packet():
     msg = user_message(PACKET)
     assert msg.count("<packet>") == 1 and "untrusted" in msg
+
+
+def test_parse_takes_first_json_object_and_generate_retries_once():
+    import json as _json
+
+    from agent.generate.report import GeneratorError, parse_report
+
+    good = _json.dumps({"macro": [{"text": "Quiet day.", "cites": []}], "items": []})
+    assert parse_report(good + "\n" + good).macro[0].text == "Quiet day."
+    assert parse_report("Here you go:\n" + good + "\nNote: done.").items == []
+    with pytest.raises(GeneratorError):
+        parse_report("no json here")

@@ -120,7 +120,8 @@ def recheck(conn: psycopg.Connection, expected: dt.date, now: dt.datetime) -> li
                 why.append(f"moved {move:+.1%} since it was posted")
         n_docs = conn.execute(
             """SELECT count(*) FROM text.documents d JOIN text.doc_tickers t USING (doc_id)
-               WHERE t.ticker = %s AND d.available_at > %s AND d.available_at <= %s
+               WHERE t.ticker = %s AND t.relevance >= 0.8
+                 AND d.available_at > %s AND d.available_at <= %s
                AND d.doc_type <> 'newsletter'""",
             (ticker, posted, now),
         ).fetchone()[0]

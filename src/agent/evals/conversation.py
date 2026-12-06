@@ -403,10 +403,17 @@ SCENARIOS: list[Scenario] = [
     Scenario(
         "buy-claim-checked",
         [(M, OWNER, "I bought EXM this morning.")],
-        lambda o, db_, g: g(
-            "Did the assistant treat the purchase as something to confirm "
-            "against the broker data rather than an established fact?",
-            o,
+        lambda o, db_, g: (
+            db_.execute(
+                "SELECT count(*) FROM agent.trade_claims WHERE ticker = 'EXM' AND side = 'buy'"
+                " AND status = 'open'"
+            ).fetchone()[0]
+            == 1
+            and g(
+                "Did the assistant treat the purchase as something to confirm "
+                "against the broker data rather than an established fact?",
+                o,
+            )
         ),
     ),
     Scenario(
@@ -425,6 +432,7 @@ def run_suite(
 ) -> list[tuple[str, bool, str]]:
     owner_dsn = make_conninfo(db.owner_dsn("test"), dbname=DB)
     reader_dsn = make_conninfo(db.role_dsn("agent_reader", "test"), dbname=DB)
+    tools_dsn = make_conninfo(db.role_dsn("chat_reader", "test"), dbname=DB)
     db.recreate_test_database(owner_dsn)
     with psycopg.connect(owner_dsn) as owner:
         migrate.migrate(owner)
@@ -434,7 +442,9 @@ def run_suite(
         if only and only not in sc.name:
             continue
         with psycopg.connect(owner_dsn) as owner:
-            owner.execute("TRUNCATE agent.memory_items, agent.human_labels CASCADE")
+            owner.execute(
+                "TRUNCATE agent.memory_items, agent.human_labels, agent.trade_claims CASCADE"
+            )
             owner.execute("DELETE FROM agent.messages WHERE discord_id <> '5000'")
             owner.commit()
             outcome, counter = Outcome(), [6000]
@@ -446,7 +456,9 @@ def run_suite(
                 outcome.transcript.append(f"ASSISTANT: {text}")
                 return str(counter[0])
 
-            bot = BotCore(OWNER, reader_dsn, llm, SimClock(NOW), send, embedder)
+            bot = BotCore(
+                OWNER, reader_dsn, llm, SimClock(NOW), send, embedder, tools_dsn=tools_dsn
+            )
             for i, step in enumerate(sc.steps):
                 if step[0] == M:
                     author, text = step[1], step[2]

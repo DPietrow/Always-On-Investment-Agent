@@ -36,7 +36,8 @@ WITH candidates AS (
       AND (%(since)s::timestamptz IS NULL OR d.available_at >= %(since)s)
       AND (%(tickers)s::text[] IS NULL OR EXISTS (
             SELECT 1 FROM text.doc_tickers t
-            WHERE t.doc_id = d.doc_id AND t.ticker = ANY(%(tickers)s)))
+            WHERE t.doc_id = d.doc_id AND t.ticker = ANY(%(tickers)s)
+              AND t.relevance >= 0.5))  -- tagging.MIN_TAG_RELEVANCE: no feed-only links
 ),
 q AS (SELECT websearch_to_tsquery('english', %(qtext)s) AS q),
 fts AS (
@@ -92,4 +93,6 @@ def search(
             "k": k,
         },
     ).fetchall()
-    return [Hit(*r) for r in rows]
+    # rows may be tuples or dicts (the chat tools use dict_row): Hit(*dict) would unpack the
+    # column NAMES, which made every chat search result garbage
+    return [Hit(*(r.values() if isinstance(r, dict) else r)) for r in rows]
