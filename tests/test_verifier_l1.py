@@ -1,0 +1,53 @@
+"""P3.3: Layer 1 catches 100% of 50+ seeded errors and fails none of 20+ clean reports."""
+
+import collections
+
+import pytest
+
+from agent.evals import seeded
+from agent.evals.verifier_l1 import feedback, passed, verify_l1
+
+CLEAN, CORRUPTED = seeded.corpus(20)
+
+
+def test_corpus_sizes():
+    assert len(CLEAN) >= 20 and len(CORRUPTED) >= 50
+
+
+@pytest.mark.parametrize("i", range(len(CLEAN)))
+def test_no_false_failures_on_clean_reports(i):
+    packet, report = CLEAN[i]
+    results = verify_l1(report, packet)
+    assert passed(results), feedback(results)
+
+
+def test_every_seeded_error_is_caught():
+    missed = collections.Counter()
+    for kind, packet, report in CORRUPTED:
+        if passed(verify_l1(report, packet)):
+            missed[kind] += 1
+    assert not missed, f"missed: {dict(missed)}"
+
+
+@pytest.mark.parametrize(
+    ("kind", "check"),
+    [
+        ("number_swap", "numbers"),
+        ("foreign_citation", "citations"),
+        ("fake_ticker", "tickers"),
+        ("constraint_violation", "constraints"),
+        ("missing_risk", "picks"),
+        ("single_source", "picks"),
+        ("news_unknown_ticker", "tickers"),
+    ],
+)
+def test_each_error_fails_the_right_check(kind, check):
+    _, packet, report = next(c for c in CORRUPTED if c[0] == kind)
+    failed = {r.name for r in verify_l1(report, packet) if not r.passed}
+    assert check in failed
+
+
+def test_feedback_lists_only_failures():
+    _, packet, report = next(c for c in CORRUPTED if c[0] == "foreign_citation")
+    text = feedback(verify_l1(report, packet))
+    assert text.startswith("- citations:") and "numbers" not in text
