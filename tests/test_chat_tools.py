@@ -1,12 +1,10 @@
 """P4.2: chat tools are read-only; every write attempt through any tool is refused."""
 
 import datetime as dt
-import os
 
 import psycopg
 import pytest
 
-from agent import db
 from agent.chat.tools import ToolContext, ToolError, call_tool, get_report, query_sql
 from agent.clock import at_et
 
@@ -15,7 +13,7 @@ AS_OF = at_et(dt.date(2026, 3, 13), 9)
 
 
 @pytest.fixture
-def ctx(migrated_dsn):
+def ctx(migrated_dsn, reader_dsn):
     with psycopg.connect(migrated_dsn) as c:
         c.execute("TRUNCATE agent.runs CASCADE")
         c.execute(
@@ -24,18 +22,7 @@ def ctx(migrated_dsn):
             (AS_OF,),
         )
         c.commit()
-    return ToolContext(reader_dsn(migrated_dsn), AS_OF)
-
-
-def reader_dsn(owner_dsn):
-    """A real agent_reader login (never owner + SET ROLE, which a query could undo)."""
-    from psycopg.conninfo import make_conninfo
-
-    if os.environ.get("AGENT_TEST_DSN"):  # CI: throwaway container, set a CI-only password
-        with psycopg.connect(owner_dsn, autocommit=True) as c:
-            c.execute("ALTER ROLE agent_reader WITH PASSWORD 'ci-only-reader'")
-        return make_conninfo(owner_dsn, user="agent_reader", password="ci-only-reader")
-    return make_conninfo(db.role_dsn("agent_reader", "test"), dbname=db.dbname_of(owner_dsn))
+    return ToolContext(reader_dsn, AS_OF)
 
 
 def _runs(dsn):
