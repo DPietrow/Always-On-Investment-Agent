@@ -20,6 +20,7 @@ CORE = [
     "core.macro_obs",
     "core.insider_txns",
     "core.estimates_snap",
+    "core.securities",
     "core.events",
     "core.broker_positions",
     "core.broker_txns",

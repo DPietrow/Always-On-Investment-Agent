@@ -5,6 +5,32 @@ from agent.inbox.sources.registry import factory
 from agent.secrets import get_secret
 
 
+def _sec_http(cfg, clock):
+    from agent.inbox.sources.edgar import RATE
+
+    return HttpClient("edgar", headers={"User-Agent": cfg.sec.user_agent}, rate=RATE, clock=clock)
+
+
+@factory("sec-tickers")
+def _sec_tickers(cfg, clock, start, end):
+    from agent.inbox.sources.edgar import SecTickers
+
+    return SecTickers(_sec_http(cfg, clock))
+
+
+@factory("edgar")
+def _edgar(cfg, clock, start, end):
+    from agent.inbox.sources.edgar import EdgarFilings, edgartools_sections
+
+    return EdgarFilings(
+        cfg.universe.watchlist,
+        _sec_http(cfg, clock),
+        start or cfg.universe.history_start,
+        end,
+        sections=edgartools_sections(cfg.sec.user_agent),
+    )
+
+
 @factory("roic")
 def _roic(cfg, clock, start, end):
     from agent.inbox.sources.roic import RATE, RoicTranscripts

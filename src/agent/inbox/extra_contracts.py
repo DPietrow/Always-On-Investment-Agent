@@ -7,6 +7,46 @@ from agent.inbox.contracts import _require, contract
 from agent.inbox.http import SourceError
 
 
+@contract("edgar")
+def _edgar(cfg) -> str:
+    from agent.inbox.sources import edgar
+    from agent.inbox.sources.registry import build
+
+    src = build("sec-tickers", cfg, SystemClock())
+    tickers = src.http.get_json(edgar.TICKERS_URL)
+    aapl = next(v for v in tickers.values() if v["ticker"] == "AAPL")
+    cik = int(aapl["cik_str"])
+    subs = src.http.get_json(edgar.SUBMISSIONS_URL.format(cik=cik))
+    recent = subs["filings"]["recent"]
+    needed = {
+        "accessionNumber",
+        "filingDate",
+        "reportDate",
+        "acceptanceDateTime",
+        "form",
+        "primaryDocument",
+        "items",
+    }
+    if not needed <= recent.keys():
+        raise SourceError("edgar: submissions schema changed")
+    edgar.acceptance_time(recent["acceptanceDateTime"][0])
+    facts = src.http.get_json(edgar.FACTS_URL.format(cik=cik))
+    eps = facts["facts"]["us-gaap"]["EarningsPerShareDiluted"]["units"]["USD/shares"][0]
+    if not {"end", "val", "accn", "form", "filed"} <= eps.keys():
+        raise SourceError("edgar: companyfacts schema changed")
+    i = recent["form"].index("4")
+    doc = recent["primaryDocument"][i].split("/")[-1]
+    xml = src.http.get(
+        edgar.ARCHIVE_URL.format(
+            cik=cik, acc=recent["accessionNumber"][i].replace("-", ""), doc=doc
+        )
+    ).text
+    txs = edgar.parse_form4(xml)
+    return (
+        f"AAPL cik {cik}: {len(recent['form'])} recent filings, facts ok, form 4 -> {len(txs)} txns"
+    )
+
+
 @contract("roic")
 def _roic(cfg) -> str:
     from agent.inbox.sources import roic

@@ -20,6 +20,7 @@ EXPECTED = {
     "core.insider_txns": "txn_id ticker insider role txn_date code shares price filed_at raw_id "
     "dedupe_key available_at",
     "core.estimates_snap": "ticker as_of metric period consensus n_analysts available_at",
+    "core.securities": "ticker cik name available_at",
     "core.events": "event_id ticker event_type event_date known_at payload dedupe_key available_at",
     "core.broker_positions": "as_of account_alias ticker quantity cost_basis market_value "
     "available_at",
