@@ -452,11 +452,13 @@ class LLMResolver:
             + "\n</document>\n\nCandidates:\n"
             + "\n".join(f'- "{c.surface}": {", ".join(sorted(c.tickers))}' for c in candidates)
         )
-        out = self.llm.complete(self.prompt, user, max_tokens=300)
+        out = self.llm.complete(self.prompt, user, max_tokens=2000)
         self.tokens_in += out.tokens_in
         self.tokens_out += out.tokens_out
         self.cost_usd += out.cost_usd
         allowed = set().union(*(c.tickers for c in candidates))
+        if getattr(out, "truncated", False) or not out.text.strip():
+            return set()  # no usable answer: conservative, and never cached
         confirmed = sorted(parse_confirmed(out.text) & allowed)
         self.conn.execute(
             "INSERT INTO text.tag_cache (text_hash, model, prompt_version, result, created_at)"
@@ -654,8 +656,10 @@ class SubjectJudge:
         user = f"Headline: {title[:500]}\n\nCandidates:\n" + "\n".join(
             f"- {t}: {n or t}" for t, n in sorted(candidates.items())
         )
-        out = self.llm.complete(SUBJECT_PROMPT, user, max_tokens=120)
+        out = self.llm.complete(SUBJECT_PROMPT, user, max_tokens=2000)
         self.cost_usd += out.cost_usd
+        if getattr(out, "truncated", False) or not out.text.strip():
+            return None  # no usable answer: the caller uses the rule; never cached
         m = re.search(r"\{.*\}", out.text, re.S)
         try:
             got = set(json.loads(m[0]).get("subjects", [])) if m else set()

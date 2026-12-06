@@ -59,7 +59,9 @@ def rerank(llm, query: str, hits: Sequence[Hit], k: int) -> list[Hit]:
     if len(hits) <= 1 or llm is None:
         return list(hits)[:k]
     try:
-        out = llm.complete(PROMPT, message(query, hits), max_tokens=400)
+        out = llm.complete(PROMPT, message(query, hits), max_tokens=2000)
+        if getattr(out, "truncated", False):
+            raise ValueError("re-rank answer cut off")
         order = parse_order(out.text, len(hits))
     except Exception as e:
         log.warning("rerank.failed", error=type(e).__name__)

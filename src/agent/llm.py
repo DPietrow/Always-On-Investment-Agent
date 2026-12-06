@@ -70,6 +70,7 @@ class Completion:
     tokens_out: int
     refused: bool = False
     batch: bool = False
+    truncated: bool = False  # stopped at max_tokens: the answer may be missing or cut off
 
     @property
     def cost_usd(self) -> float:
@@ -104,10 +105,15 @@ def request_key(prompt: Prompt, user: str, max_tokens: int) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
 
 
+# Current models reason before answering, inside max_tokens: a small cap (300) was used up by
+# reasoning and returned no answer at all. Billing is per token used, so a floor costs nothing.
+MIN_MAX_TOKENS = 2048
+
+
 def _params(prompt: Prompt, user: str, max_tokens: int) -> dict:
     return {
         "model": prompt.model,
-        "max_tokens": max_tokens,
+        "max_tokens": max(max_tokens, MIN_MAX_TOKENS),
         "system": prompt.text,
         "output_config": {"effort": prompt.effort},
         "messages": [{"role": "user", "content": user}],
@@ -124,6 +130,7 @@ def _completion_from(resp, model: str, batch: bool = False) -> Completion:
         resp.usage.output_tokens,
         refused,
         batch,
+        resp.stop_reason == "max_tokens",
     )
 
 
@@ -165,7 +172,7 @@ class AnthropicLLM:
             betas=[FALLBACK_BETA],
             fallbacks="default",
             model=prompt.model,
-            max_tokens=max_tokens,
+            max_tokens=max(max_tokens, MIN_MAX_TOKENS),
             system=prompt.text,
             output_config={"effort": prompt.effort},
             tools=tools,
