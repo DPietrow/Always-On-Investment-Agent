@@ -394,3 +394,9 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 - First live report: the scheduled 8:30 ET run on Monday 2026-12-07.
 - Simulations, H14 posts and the end-to-end gate check refuse to run while live (they never post to real channels).
 - Owner will delete the test channels. Their IDs stay in config.yaml (the schema requires the block); commands that post to them are disabled while live.
+
+## 2026-12-06 — P8.3 pre-publication scan
+- gitleaks over all refs: 140 commits (149 incl. 9 merges), no leaks.
+- History blob scan (all 546 reachable blobs): no owner Discord ids, no import-file account number, no account-number shapes, no e-mail addresses in content, no data files, no newsletter passages (13,198 shingles). 5 matches to broker dollar figures in tests/test_fidelity_csv.py are synthetic round fixture values ($1,000/$3,000/$4,000), not real data.
+- Commit metadata: 146 commits carry the owner's personal Gmail as author; owner accepts (it is already public on their website).
+- Open Dependabot PRs #2-#4 (checkout v7, setup-uv v7, gitleaks-action v3): lint and tests pass; gitleaks failed on every PR with 403 because the job lacked pull-requests:read. Fixed in ci.yml.
