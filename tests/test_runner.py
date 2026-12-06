@@ -59,7 +59,8 @@ def test_missing_report_alert_posts_to_log_and_marks_slot(rt):
         )
 
 
-def test_stub_job_runs_under_its_role(rt):
+def test_stub_job_runs_under_its_role(rt, monkeypatch):
+    monkeypatch.delitem(runner.HANDLERS, "judge-weekly")  # without a handler, the stub runs
     assert runner.dispatch("judge-weekly", rt(at_et(SAT, 18)), force=True) == "success"
     assert _job_runs(rt.owner) == [("judge-weekly", "success")]
 
