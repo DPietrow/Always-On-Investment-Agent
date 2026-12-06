@@ -93,4 +93,6 @@ def search(
             "k": k,
         },
     ).fetchall()
-    return [Hit(*r) for r in rows]
+    # rows may be tuples or dicts (the chat tools use dict_row): Hit(*dict) would unpack the
+    # column NAMES, which made every chat search result garbage
+    return [Hit(*(r.values() if isinstance(r, dict) else r)) for r in rows]

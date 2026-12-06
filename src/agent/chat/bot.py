@@ -9,6 +9,7 @@ thin discord.py gateway adapter.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -151,9 +152,30 @@ class BotCore:
                 ).fetchone()
                 report = row[0] if row else None
             ctx = ToolContext(self.reader_dsn, self.clock.now(), self.embedder, self.reranker)
-            reply = respond(
-                self.llm, ctx, conn, history, m.content, source_msg_id=msg_id, thread_report=report
-            )
+            try:
+                reply = respond(
+                    self.llm,
+                    ctx,
+                    conn,
+                    history,
+                    m.content,
+                    source_msg_id=msg_id,
+                    thread_report=report,
+                )
+            except Exception as e:
+                conn.rollback()
+                _log_error("on_message", e)
+                self._say(
+                    conn,
+                    where,
+                    m.channel_id,
+                    m.thread_id,
+                    run_id,
+                    f"Sorry, I hit an error answering that ({type(e).__name__}). It's logged; "
+                    "please try again or rephrase.",
+                )
+                conn.commit()
+                return Reply(f"error: {type(e).__name__}")
             self._say(conn, where, m.channel_id, m.thread_id, run_id, reply.text)
             for item_id, content in reply.retirements:
                 self._say(
@@ -262,6 +284,23 @@ class BotCore:
         return handled
 
 
+def _log_error(where: str, e: BaseException) -> None:
+    """Full traceback to the data folder's logs/bot.log (the bot runs without a console under
+    Task Scheduler, so nothing else would show it)."""
+    import contextlib as _cl
+    import traceback
+
+    from agent.clock import SystemClock
+
+    with _cl.suppress(OSError):
+        log_dir = Path.home() / ".investment-agent" / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        stamp = f"{SystemClock().now():%Y-%m-%d %H:%M:%S}"
+        with (log_dir / "bot.log").open("a", encoding="utf-8") as fh:
+            fh.write("--- " + stamp + " " + where + "\n")
+            fh.write("".join(traceback.format_exception(e)))
+
+
 def _chunks(text: str, limit: int = 1900) -> list[str]:
     from agent.generate.report import split_messages
 
@@ -361,7 +400,15 @@ def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) 
             return
         inc = incoming(msg)
         if inc:
-            await asyncio.to_thread(core.on_message, inc)
+            try:
+                await asyncio.to_thread(core.on_message, inc)
+            except Exception as e:
+                _log_error("on_message(outer)", e)
+                with contextlib.suppress(Exception):
+                    await msg.channel.send(
+                        f"Sorry, something went wrong ({type(e).__name__}); it's logged.",
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
 
     @client.event
     async def on_raw_reaction_add(payload):

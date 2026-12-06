@@ -117,3 +117,33 @@ def test_tagging_precision(tmp_path):
         w.writerow(["doc_id", "ticker", "correct (y/n)"])
         w.writerows([[1, "A", "y"], [2, "B", "y"], [3, "C", "n"], [4, "D", ""]])
     assert golden.tagging_precision(path) == (pytest.approx(2 / 3), 3)
+
+
+@pytest.mark.db
+def test_search_works_on_dict_row_connections(migrated_dsn):
+    """The chat tools connect with dict_row; Hit(*dict) unpacked the column names."""
+    import datetime as dt
+
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from agent.inbox.retrieval import search
+
+    now = dt.datetime.now(dt.UTC)
+    with psycopg.connect(migrated_dsn, row_factory=dict_row) as c:
+        doc = c.execute(
+            "INSERT INTO text.documents (source, doc_type, available_at, known_at, title,"
+            " trust_tier) VALUES ('t', 'news', %s, %s, 'tariff costs', 2) RETURNING doc_id",
+            (now - dt.timedelta(days=1), now - dt.timedelta(days=1)),
+        ).fetchone()["doc_id"]
+        c.execute(
+            "INSERT INTO text.chunks (doc_id, seq, header, body, embedding, embed_model)"
+            " VALUES (%s, 0, 'h', 'tariffs raised our costs', %s::vector, 'x')",
+            (doc, str([0.01] * 1024)),
+        )
+        hits = search(c, "tariffs costs", [0.01] * 1024, now, k=3)
+        c.rollback()
+    assert hits
+    assert all(
+        isinstance(h.chunk_id, int) and isinstance(h.available_at, dt.datetime) for h in hits
+    )
