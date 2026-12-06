@@ -2,8 +2,8 @@
 local commit of the new prompt version on branch ``prompts/approved`` (the owner pushes).
 
 * ``record_verdict``: stores the replay verdict; a blocked proposal becomes ``rejected``.
-* ``proposal_message``: the #proposals post; only a passing proposal invites ✅ and carries the
-  ``[proposal #N]`` tag the bot reacts to.
+* ``proposal_messages`` / ``post_proposal``: the #proposals post (split to fit Discord); only
+  a passing proposal invites ✅ and carries the ``[proposal #N]`` tag the bot reacts to.
 * ``approve`` (bot, agent_reader): SECURITY DEFINER functions approve only an open proposal that
   passed the replay; then ``commit_approved`` writes the file in a separate git worktree and
   commits locally. It refuses if the prompt changed since the proposal was made.
@@ -26,7 +26,9 @@ from agent.evals.replay import Verdict
 PROPOSAL_TAG = re.compile(r"\[proposal #(\d+)\]")
 BRANCH = "prompts/approved"
 TARGET = "prompts/generator.md"
-DIFF_CHARS = 1200
+HEAD_DIAG = 1300  # diagnosis characters in the first message
+DIFF_CHUNK = 1800
+MAX_DIFF_PARTS = 4
 
 
 class GateError(RuntimeError):
@@ -43,21 +45,61 @@ def record_verdict(conn: psycopg.Connection, pid: int, verdict: Verdict, now: dt
     conn.commit()
 
 
-def proposal_message(pid: int, diagnosis: str, diff: str, verdict: Verdict) -> str:
+def proposal_messages(pid: int, diagnosis: str, diff: str, verdict: Verdict) -> list[str]:
+    """The #proposals post, split to fit Discord: the first message carries the tag, the
+    summary and the ✅ invitation (the bot reacts to that one); the diff follows."""
     v = verdict.summary()
     t = v["target"]
     scores = f"{t}: {v['baseline'].get(t, 0):.0%} -> {v['candidate'].get(t, 0):.0%}"
-    diff_txt = diff if len(diff) <= DIFF_CHARS else diff[:DIFF_CHARS] + "\n... (truncated)"
-    body = f"{diagnosis}\n\nReplay: {scores}.\n```diff\n{diff_txt}\n```"
+    diag = diagnosis if len(diagnosis) <= HEAD_DIAG else diagnosis[:HEAD_DIAG] + " (...)"
+    nl = "\n"
     if verdict.passed:
-        return (
-            f"**Change proposal** [proposal #{pid}]\n{body}\nPassed the regression rule. "
-            "React ✅ to approve (commits locally on `prompts/approved`; you push)."
+        head = (
+            f"**Change proposal** [proposal #{pid}]{nl}{diag}{nl}{nl}Replay: {scores}; passed "
+            "the regression rule. React ✅ on this message to approve (commits locally on "
+            "`prompts/approved`; you push). Diff below."
         )
-    return (
-        f"**Change proposal #{pid} blocked by the regression rule** (no action needed)\n"
-        f"{body}\nWhy: " + "; ".join(v["reasons"])
-    )
+    else:
+        head = (
+            f"**Change proposal #{pid} blocked by the regression rule** (no action needed)"
+            f"{nl}{diag}{nl}{nl}Replay: {scores}. Why: " + "; ".join(v["reasons"])
+        )
+    parts = [head]
+    chunk: list[str] = []
+    for raw in diff.splitlines():
+        line = raw[:300]
+        if sum(len(x) + 1 for x in chunk) + len(line) > DIFF_CHUNK:
+            parts.append("```diff" + nl + nl.join(chunk) + nl + "```")
+            chunk = []
+        chunk.append(line)
+    if chunk:
+        parts.append("```diff" + nl + nl.join(chunk) + nl + "```")
+    return parts[: 1 + MAX_DIFF_PARTS]
+
+
+def post_proposal(
+    outbox,
+    reader_dsn: str,
+    channel_id: str,
+    pid: int,
+    diagnosis: str,
+    diff: str,
+    verdict: Verdict,
+    now: dt.datetime,
+) -> str:
+    """Post every part to #proposals; record the first (tagged) one so the bot can find it."""
+    parts = proposal_messages(pid, diagnosis, diff, verdict)
+    first = outbox.post("proposals", parts[0])
+    for part in parts[1:]:
+        outbox.post("proposals", part)
+    with psycopg.connect(reader_dsn) as reader:  # agent_reader may insert messages
+        reader.execute(
+            "INSERT INTO agent.messages (discord_id, channel_id, author, body, sent_at)"
+            " VALUES (%s, %s, 'agent', %s, %s) ON CONFLICT (discord_id) DO NOTHING",
+            (first, channel_id, parts[0], now),
+        )
+        reader.commit()
+    return first
 
 
 def proposal_from_message(text: str) -> int | None:
@@ -92,7 +134,7 @@ def commit_approved(
     new_text: str,
     base_sha256: str,
     new_version: str,
-    base_branch: str = "main",
+    base_branch: str = "HEAD",  # until phases merge into main
 ) -> Applied:
     """Write the approved prompt on ``prompts/approved`` (created from ``base_branch``) in a
     separate worktree and commit it locally. Never pushes."""
@@ -128,7 +170,7 @@ def approve(
     now: dt.datetime,
     repo: Path,
     worktree: Path,
-    base_branch: str = "main",
+    base_branch: str = "HEAD",
 ) -> str:
     """Bot side of ✅: approve (only if it passed the replay) and commit. Returns the reply."""
     ok = reader.execute("SELECT agent.approve_proposal(%s, %s)", (pid, now)).fetchone()[0]

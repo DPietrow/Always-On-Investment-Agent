@@ -64,11 +64,15 @@ def _proposal(conn, verdict):
     return pid
 
 
-def test_messages():
-    ok = gate.proposal_message(7, "diag", "+x", PASS)
-    assert "[proposal #7]" in ok and "React ✅" in ok and "60% -> 100%" in ok
-    blocked = gate.proposal_message(8, "diag", "+x", BLOCK)
-    assert "[proposal #" not in blocked and "blocked" in blocked and "did not improve" in blocked
+def test_messages_fit_discord_and_tag_first():
+    big_diff = "\n".join(f"+line {i} " + "x" * 80 for i in range(120))
+    ok = gate.proposal_messages(7, "diag " * 400, big_diff, PASS)
+    assert "[proposal #7]" in ok[0] and "React ✅" in ok[0] and "60% -> 100%" in ok[0]
+    assert all(len(p) <= 1900 for p in ok) and len(ok) == 1 + gate.MAX_DIFF_PARTS
+    assert not any("[proposal #" in p for p in ok[1:])
+    blocked = gate.proposal_messages(8, "diag", "+x", BLOCK)
+    assert "[proposal #" not in blocked[0] and "blocked" in blocked[0]
+    assert "did not improve" in blocked[0]
 
 
 def test_commit_refuses_stale_base(repo, tmp_path):

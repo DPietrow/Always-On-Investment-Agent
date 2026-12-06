@@ -374,6 +374,22 @@ def _multi(fn: Callable[[], list[CheckResult]]) -> Callable[[], list[CheckResult
 
 
 PHASE_CHECKS: dict[int, list[Callable[[], CheckResult]]] = {
+    8: [
+        _cmd_check("ruff check", _uv("ruff", "check", ".")),
+        _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),
+        _gitleaks_history,
+        _cmd_check(
+            "no real data in tracked files (pre-publication scan)", _uv("agent", "golive", "scan")
+        ),
+        _cmd_check("Layer 1 passes on >= 95% of live runs", _uv("agent", "golive", "status")),
+        _manual("switch to the real channels: environment live (P8.1)", "owner step (H18, S4)"),
+        _manual("make the repository public (P8.2)", "owner step (H18, S4)"),
+        _manual(
+            "exit: 30 LLM + 30 rules-only picks at their 3-month checkpoint, then the kill "
+            "criterion (agent golive status)",
+            "paper trading: sample size, not time",
+        ),
+    ],
     7: [
         _cmd_check("ruff check", _uv("ruff", "check", ".")),
         _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),

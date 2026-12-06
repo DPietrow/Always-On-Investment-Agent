@@ -85,6 +85,9 @@ def build_parser() -> argparse.ArgumentParser:
     bk.add_argument("--target", choices=["live", "test"], default="live")
     bk.add_argument("--file", help="restore-drill: dump to restore (default: newest offsite)")
 
+    gl = sub.add_parser("golive", help="Phase 8: pre-publication scan and paper-trading status")
+    gl.add_argument("what", choices=["scan", "status"])
+
     rn = sub.add_parser("run", help="run a scheduled job now (what each scheduled task runs)")
     rn.add_argument("job", help="job name from the schedule, or 'recover'")
     rn.add_argument("--force", action="store_true", help="run even if not due today")
@@ -340,6 +343,9 @@ def _replay_cmd(args: argparse.Namespace) -> int:
     return 0 if v.passed else 1
 
 
+TEST_TAG = "[TEST: baseline = stored scores of the simulated generator-v2 runs] "
+
+
 def _gate_e2e() -> int:
     """P7.4 end to end (H17): seeded judge proposal -> replay (Batch API, sim packets) ->
     #proposals in the test channels. The owner reacts ✅ there while `agent bot` runs."""
@@ -382,27 +388,28 @@ def _gate_e2e() -> int:
             "numbers",
             replay.batched(llm, SystemClock()),
             10,
-            True,
+            False,  # plan 11.4: the stored scores of the version that ran are the baseline
         )
     now = SystemClock().now()
     with psycopg.connect(db.role_dsn("evaluator", "live", cfg)) as ev:
         pid = ev.execute(
             "INSERT INTO agent.change_proposals (diagnosis, diff, replay_results, status,"
             " created_at) VALUES (%s, %s, %s, 'proposed', %s) RETURNING proposal_id",
-            ("[TEST] " + diagnosis, diff, Jsonb(meta), now),
+            (TEST_TAG + diagnosis, diff, Jsonb(meta), now),
         ).fetchone()[0]
         ev.commit()
         gate.record_verdict(ev, pid, verdict, now)
     out = discord_outbox(cfg)
-    text = gate.proposal_message(pid, "[TEST] " + diagnosis, diff, verdict)
-    msg_id = out.post("proposals", text)
-    with psycopg.connect(db.role_dsn("agent_reader", "live", cfg)) as r:
-        r.execute(
-            "INSERT INTO agent.messages (discord_id, channel_id, author, body, sent_at)"
-            " VALUES (%s, %s, 'agent', %s, %s)",
-            (msg_id, cfg.active_channels.proposals, text, now),
-        )
-        r.commit()
+    gate.post_proposal(
+        out,
+        db.role_dsn("agent_reader", "live", cfg),
+        cfg.active_channels.proposals,
+        pid,
+        TEST_TAG + diagnosis,
+        diff,
+        verdict,
+        now,
+    )
     print(
         f"proposal #{pid} posted to the test #proposals channel; replay "
         f"{'PASS' if verdict.passed else 'BLOCKED'} {verdict.reasons}; cost "
@@ -553,6 +560,50 @@ def _cmd_backup(args: argparse.Namespace) -> int:
         )
         return 0 if not bad else 1
     return 0
+
+
+def _cmd_golive(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db, golive
+    from agent.config import load_config
+
+    cfg = load_config()
+    if args.what == "scan":
+        repo = Path(__file__).resolve().parents[2]
+        private = golive.private_identifiers(cfg) + golive.import_account_numbers(
+            Path.home() / ".investment-agent" / "imports"
+        )
+        findings = golive.repo_scan(repo, private)
+        print(
+            f"pre-publication scan of tracked files ({len(private)} private ids): "
+            + ("CLEAN" if not findings else f"{len(findings)} finding(s)")
+        )
+        for f in findings:
+            print("  " + f)
+        return 0 if not findings else 1
+    with psycopg.connect(db.role_dsn("evaluator", "live", cfg)) as ev:
+        rate, n = golive.l1_pass_rate(ev)
+        st = golive.exit_status(ev)
+    print(
+        f"Layer 1 on live runs: {'n/a' if rate is None else f'{rate:.1%}'} of {n} "
+        f"(minimum {golive.L1_MIN_PASS:.0%})"
+    )
+    print(
+        f"3-month checkpoints: LLM arm {st.llm_n}/{golive.MIN_RESOLVED}, rules-only "
+        f"{st.control_n}/{golive.MIN_RESOLVED}"
+    )
+    if st.sample_reached:
+        print(
+            "kill criterion: "
+            + (
+                "LLM arm beats rules-only: keep"
+                if st.llm_beats_control
+                else "LLM arm does NOT beat rules-only: simplify to rules + LLM summaries"
+            )
+        )
+    ok = rate is None or rate >= golive.L1_MIN_PASS
+    return 0 if ok else 1
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -836,6 +887,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "bot": _cmd_bot,
         "tasks": _cmd_tasks,
         "run": _cmd_run,
+        "golive": _cmd_golive,
         "portfolio": _cmd_portfolio,
         "backup": _cmd_backup,
         "index": _cmd_index,

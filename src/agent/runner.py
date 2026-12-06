@@ -230,16 +230,17 @@ def _judge_weekly(rt: Runtime, ctx: JobContext) -> None:
     diagnosis = ctx.conn.execute(
         "SELECT diagnosis FROM agent.change_proposals WHERE proposal_id = %s", (pid,)
     ).fetchone()[0]
-    text = gate.proposal_message(pid, diagnosis, prop.diff, verdict)
-    msg_id = rt.outbox().post("proposals", text)
     channels = getattr(rt.outbox(), "channels", None)
-    with psycopg.connect(rt.dsn("agent_reader")) as reader:  # the bot finds ✅ targets here
-        reader.execute(
-            "INSERT INTO agent.messages (discord_id, channel_id, author, body, sent_at)"
-            " VALUES (%s, %s, 'agent', %s, %s) ON CONFLICT (discord_id) DO NOTHING",
-            (msg_id, channels.proposals if channels else "proposals", text, rt.clock.now()),
-        )
-        reader.commit()
+    gate.post_proposal(
+        rt.outbox(),
+        rt.dsn("agent_reader"),
+        channels.proposals if channels else "proposals",
+        pid,
+        diagnosis,
+        prop.diff,
+        verdict,
+        rt.clock.now(),
+    )
     ctx.extra["usage"] = {"tokens": llm.usage["tokens"], "cost_usd": llm.usage["cost_usd"]}
 
 
