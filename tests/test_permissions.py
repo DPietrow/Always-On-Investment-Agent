@@ -90,6 +90,8 @@ EXPECTED: dict[str, dict[str, set[str]]] = {
     },
     "evaluator": {
         "core.prices_daily": R,
+        "core.broker_txns": R,  # P6.6 adoption labels
+        "core.broker_positions": R,
         **{t: R for t in AGENT},
         "agent.verifier_scores": RI,
         "agent.adoption": RI,

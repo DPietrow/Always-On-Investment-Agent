@@ -346,12 +346,60 @@ def _bot_connect() -> CheckResult:
     return CheckResult("bot connects to the test server", "PASS" if ok else "FAIL", tail)
 
 
+# ------------------------------------------------------------------------------- phase 6
+
+
+def _reconcile_same_day() -> CheckResult:
+    """Live sync vs a Fidelity positions export from the same day (else the owner re-exports)."""
+    import datetime as dt
+
+    name = "live sync matches a same-day Fidelity CSV (every ticker and quantity)"
+    imports = Path.home() / ".investment-agent" / "imports"
+    files = sorted(imports.glob("Portfolio_Positions*.csv"), key=lambda f: f.stat().st_mtime)
+    from agent.clock import ET, SystemClock
+
+    today = SystemClock().today()
+    if not files or dt.datetime.fromtimestamp(files[-1].stat().st_mtime, ET).date() != today:
+        return CheckResult(name, "MANUAL", "export today's Portfolio Positions CSV first")
+    code, tail = _run(_uv("agent", "run", "sync-portfolio", "--force"), timeout=300)
+    if code != 0:
+        return CheckResult(name, "FAIL", tail)
+    code, tail = _run(_uv("agent", "portfolio", "reconcile"), timeout=300)
+    return CheckResult(name, "PASS" if code == 0 else "FAIL", tail)
+
+
 def _multi(fn: Callable[[], list[CheckResult]]) -> Callable[[], list[CheckResult]]:
     fn.multi = True  # type: ignore[attr-defined]
     return fn
 
 
 PHASE_CHECKS: dict[int, list[Callable[[], CheckResult]]] = {
+    6: [
+        _cmd_check("ruff check", _uv("ruff", "check", ".")),
+        _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),
+        _cmd_check(
+            "sync, CSV, reconciliation, claims, contributions",
+            _uv(
+                "pytest",
+                "-q",
+                "tests/test_snaptrade_sync.py",
+                "tests/test_fidelity_csv.py",
+                "tests/test_portfolio_import.py",
+                "tests/test_trade_claims.py",
+                "tests/test_contributions.py",
+            ),
+        ),
+        _cmd_check(
+            "boundary tests for every limit + wash-sale flag",
+            _uv("pytest", "-q", "tests/test_portfolio_checks.py"),
+        ),
+        _cmd_check("synthetic adoption scenarios", _uv("pytest", "-q", "tests/test_adoption.py")),
+        _reconcile_same_day,
+        _cmd_check(
+            "database scan finds no account numbers (live)", _uv("agent", "portfolio", "scan")
+        ),
+        _gitleaks_history,
+    ],
     5: [
         _cmd_check("ruff check", _uv("ruff", "check", ".")),
         _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),

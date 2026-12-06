@@ -74,7 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     rn.add_argument("--force", action="store_true", help="run even if not due today")
 
     pf = sub.add_parser("portfolio", help="broker sync and Fidelity CSV import (taxable only)")
-    pf.add_argument("what", choices=["import-csv", "reconcile"])
+    pf.add_argument("what", choices=["import-csv", "reconcile", "adoption", "scan"])
     pf.add_argument("--target", choices=["live", "test"], default="live")
 
     tk = sub.add_parser("tasks", help="Task Scheduler definitions (P5.5; no registration)")
@@ -407,6 +407,33 @@ def _cmd_portfolio(args: argparse.Namespace) -> int:
     cfg = load_config()
     imports = Path.home() / ".investment-agent" / "imports"
     alias = cfg.broker.taxable_alias
+    if args.what == "adoption":
+        from agent.portfolio.adoption import label_all
+
+        with psycopg.connect(db.role_dsn("evaluator", args.target, cfg)) as ev:
+            out = label_all(ev, alias, SystemClock().now(), cfg.policy.min_position_usd)
+        print("adoption labels added:", dict(out) or "none")
+        return 0
+    if args.what == "scan":
+        import re
+
+        from agent.portfolio.adoption import scan_for_account_numbers
+
+        # exact account numbers from import file names: used in memory only, never printed
+        needles = sorted(
+            {
+                m[1]
+                for f in imports.glob("*.csv")
+                if (m := re.search(r"Account_([A-Z]?\d{6,})", f.name))
+            }
+        )
+        with psycopg.connect(db.owner_dsn(args.target, cfg)) as owner:
+            hits = scan_for_account_numbers(owner, needles)
+        print(
+            f"account-number scan ({len(needles)} known number(s) + Fidelity format): "
+            + ("CLEAN" if not hits else f"FOUND in {hits}")
+        )
+        return 0 if not hits else 1
     with psycopg.connect(db.role_dsn("broker_sync", args.target, cfg)) as conn:
         if args.what == "import-csv":
             files = sorted(imports.glob("History*.csv"))
