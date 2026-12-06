@@ -47,6 +47,19 @@ def _edgar(cfg) -> str:
     )
 
 
+@contract("gmail")
+def _gmail(cfg) -> str:
+    from agent.inbox.sources.gmail import ApiGmailClient, build_query
+
+    client = ApiGmailClient()
+    ids = client.list_ids(build_query(SystemClock().today() - dt.timedelta(days=14)))
+    if ids:
+        msg = client.get(ids[0])
+        if not {"id", "internalDate", "payload"} <= msg.keys():
+            raise SourceError("gmail: message schema changed")
+    return f"{len(ids)} labeled messages in the last 14 days (bodies not read here)"
+
+
 @contract("roic")
 def _roic(cfg) -> str:
     from agent.inbox.sources import roic

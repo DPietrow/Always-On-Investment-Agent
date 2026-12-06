@@ -34,6 +34,9 @@ def build_parser() -> argparse.ArgumentParser:
     ing.add_argument("--from", dest="start", type=_date)
     ing.add_argument("--to", dest="end", type=_date)
 
+    auth = sub.add_parser("auth", help="one-time OAuth consent flows")
+    auth.add_argument("service", choices=["gmail"])
+
     con = sub.add_parser("contract", help="live contract test: one real call, schema checked")
     con.add_argument("source", help="source name, or 'all'")
 
@@ -101,6 +104,20 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     if skipped:
         print(f"  skipped (unknown to source): {len(skipped)}")
     return 0 if result.status == "success" else 1
+
+
+def _cmd_auth(args: argparse.Namespace) -> int:
+    from agent.config import agent_home
+    from agent.inbox.sources.gmail import authorize
+
+    client_file = agent_home() / "secrets" / "gmail_client.json"
+    if not client_file.is_file():
+        print(f"missing {client_file} (Google Cloud OAuth client, type Desktop app)")
+        return 1
+    print("A browser window opens for Google consent (read-only Gmail).")
+    authorize(str(client_file))
+    print("Gmail token stored in Credential Manager (investment-agent/gmail-token).")
+    return 0
 
 
 def _cmd_contract(args: argparse.Namespace) -> int:
@@ -206,6 +223,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "verify": _cmd_verify,
         "ingest": _cmd_ingest,
         "contract": _cmd_contract,
+        "auth": _cmd_auth,
     }
     return handlers[args.command](args)
 

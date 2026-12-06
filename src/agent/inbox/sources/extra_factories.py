@@ -31,6 +31,13 @@ def _edgar(cfg, clock, start, end):
     )
 
 
+@factory("gmail")
+def _gmail(cfg, clock, start, end):
+    from agent.inbox.sources.gmail import ApiGmailClient, GmailNewsletters
+
+    return GmailNewsletters(ApiGmailClient(), start or cfg.universe.history_start)
+
+
 @factory("roic")
 def _roic(cfg, clock, start, end):
     from agent.inbox.sources.roic import RATE, RoicTranscripts
