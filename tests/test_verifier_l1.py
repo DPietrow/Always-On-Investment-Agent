@@ -47,6 +47,20 @@ def test_each_error_fails_the_right_check(kind, check):
     assert check in failed
 
 
+def test_invented_open_questions_fail_format():
+    packet, report = CLEAN[0]
+    bad = report.model_copy(
+        update={
+            "open_questions": [
+                {"question": "Should we follow the newsletter?", "answer": "No.", "cites": []}
+            ]
+        }
+    )
+    bad = type(report).model_validate(bad.model_dump())
+    failed = {r.name for r in verify_l1(bad, packet) if not r.passed}
+    assert failed == {"format"}
+
+
 def test_feedback_lists_only_failures():
     _, packet, report = next(c for c in CORRUPTED if c[0] == "foreign_citation")
     text = feedback(verify_l1(report, packet))

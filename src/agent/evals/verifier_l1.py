@@ -172,8 +172,15 @@ def check_constraints(report: Report, packet: Packet) -> Check:
 def check_format(report: Report, packet: Packet) -> Check:
     parts = render(report, packet)
     too_long = [len(p) for p in parts if len(p) > DISCORD_LIMIT]
-    ok = not too_long and len(parts) <= MAX_PARTS
-    return Check("format", ok, f"{len(parts)} parts, too long: {too_long}")
+    asked = (packet.body.get("memory") or {}).get("open_questions") or []
+    invented = len(report.open_questions) > len(asked)
+    ok = not too_long and len(parts) <= MAX_PARTS and not invented
+    return Check(
+        "format",
+        ok,
+        f"{len(parts)} parts, too long: {too_long}"
+        + ("; answers questions the owner did not ask" if invented else ""),
+    )
 
 
 CHECKS = (
