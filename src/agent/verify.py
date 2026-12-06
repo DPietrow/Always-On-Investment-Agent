@@ -152,5 +152,5 @@ def _append_report(phase: int, results: list[CheckResult]) -> None:
     for r in results:
         detail = r.detail.replace("\n", " ")[:160] if r.status != "PASS" else ""
         lines.append(f"  - {r.status} {r.name}" + (f": {detail}" if detail else ""))
-    with (REPO_ROOT / "PROGRESS.md").open("a", encoding="utf-8") as fh:
+    with (REPO_ROOT / "PROGRESS.md").open("a", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines) + "\n")
