@@ -44,6 +44,11 @@ jobs:
 
   gitleaks:
     runs-on: ubuntu-latest
+    # On pull requests the action lists the PR's commits through the API; with contents:read
+    # alone that call is refused (403 "Resource not accessible by integration").
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:

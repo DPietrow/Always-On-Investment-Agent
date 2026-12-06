@@ -388,3 +388,15 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 - Phases 1-7 merged into main locally and tagged phase-1..7-complete; owner pushed main and tags.
 - P8.2 README draft (fe216d9): description, capabilities, monthly cost (AI ~$5-10 from the spend ledger and sim runs; data free tiers; optional Tiingo Power $30 and roic.ai Individual $24; electricity), Windows 11 install from zero. winget IDs checked with `winget show`; pgvector steps from the official README (v0.8.7, VS 2022 Build Tools); Google's 7-day refresh-token expiry for External apps in Testing status confirmed in Google's OAuth docs. Not run end to end on a clean machine. golive scan: CLEAN. Awaiting owner review before merging into main.
 - Owner action flagged: if the Google Cloud project is in Testing status, the Gmail token from 2026-12-06 expires around 2026-12-13; publish the app and rerun `agent auth gmail`.
+
+## 2026-12-06 — P8.1 go-live (owner H18)
+- Owner approved go-live: config `environment: live` (backup config.yaml.bak-pre-golive). Bot restarted; `agent ping` posted to the live #log; the bot can see the live #daily-report, #chat, #proposals and #log (Discord API 200). No bot errors logged.
+- First live report: the scheduled 8:30 ET run on Monday 2026-12-07.
+- Simulations, H14 posts and the end-to-end gate check refuse to run while live (they never post to real channels).
+- Owner will delete the test channels. Their IDs stay in config.yaml (the schema requires the block); commands that post to them are disabled while live.
+
+## 2026-12-06 — P8.3 pre-publication scan
+- gitleaks over all refs: 140 commits (149 incl. 9 merges), no leaks.
+- History blob scan (all 546 reachable blobs): no owner Discord ids, no import-file account number, no account-number shapes, no e-mail addresses in content, no data files, no newsletter passages (13,198 shingles). 5 matches to broker dollar figures in tests/test_fidelity_csv.py are synthetic round fixture values ($1,000/$3,000/$4,000), not real data.
+- Commit metadata: 146 commits carry the owner's personal Gmail as author; owner accepts (it is already public on their website).
+- Open Dependabot PRs #2-#4 (checkout v7, setup-uv v7, gitleaks-action v3): lint and tests pass; gitleaks failed on every PR with 403 because the job lacked pull-requests:read. Fixed in ci.yml.
