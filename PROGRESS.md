@@ -255,3 +255,10 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Owner's first tagging labels: 69% precision. Fixes: followed companies only, everyday words to the resolver, feed labels verified, news summary-only = mention (0.6), 'about' >= 0.8.
   - Re-tag: on the owner's labels, precision on the 18 still-'about' tags is 94% (30/31 wrong removed); recall cost mostly ETF/market feed labels. Fresh 100-row tagging sample exported (old labels kept as tagging_sample_v1.csv).
   - Retrieval sheet v1: the owner marked all 400 relevant, so recall@8 hits its 0.40 ceiling (8 of 20 per question). The sheet also had duplicate questions and only 3 tickers (golden_queries cycling bug, fixed). Regenerated: 16 distinct questions, operating companies across sectors, 320 rows (v1 labels backed up).
+
+## 2026-12-06 — H15 live smoke test (P4.7)
+- Owner ran the 10-item script in #test-chat: all items behave as expected after three fixes.
+- Fix 1 (1e23971): chat search never worked in Discord (Hit(*dict_row) unpacked column names, then crashed); errors now answer the owner and log to logs/bot.log.
+- Fix 2 (33cb44b): a single proposal is merged into the answer (one message); the owner's ✅ is acknowledged in the channel. The ✅ itself always worked (DB: rule #1 retired, preference #2 active); without an acknowledgement in the history, the chat model kept calling items pending.
+- Earlier this day: LLM token floor 2048 (22a34ea), re-ranker v2 (6338b24, recall@8 0.745 on owner labels; owner accepts 0.75 if model grading is close: Haiku vs owner kappa 0.28 overall, 0.61 on a held-out half).
+- H15: PASS pending the owner's re-check of ✅ acknowledgements. Retag with the corrected subject judge running; then rescore H12 tagging and owner adjudication of disagreements.
