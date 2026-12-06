@@ -96,7 +96,8 @@ def conn_with_universe(migrated_dsn):
     with psycopg.connect(migrated_dsn) as c:
         c.execute(
             "TRUNCATE core.prices_daily, core.securities, core.company_profile,"
-            " agent.signals, agent.memory_items, agent.packets CASCADE"
+            " agent.signals, agent.memory_items, agent.packets, core.broker_positions,"
+            " core.broker_txns CASCADE"
         )
         days = cal.trading_days(D(2024, 1, 2), D(2026, 3, 13))
         spy_r = [0.01 * math.sin(i * 0.7) + 0.002 * ((i % 5) - 2) for i in range(len(days))]
