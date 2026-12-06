@@ -25,6 +25,7 @@ EXPECTED = {
     "core.listings": "ticker first_date source available_at",
     "core.universe_members": "etf ticker weight rank reporting_period available_at",
     "agent.packets": "packet_hash run_date as_of body created_at",
+    "agent.llm_spend": "spend_id at job_name model tokens_in tokens_out cost_usd batch",
     "agent.shadow_outcomes": (
         "run_id ticker horizon benchmark ticker_return benchmark_return excess measured_at"
     ),

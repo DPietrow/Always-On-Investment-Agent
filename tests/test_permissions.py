@@ -48,6 +48,7 @@ AGENT = [
     "agent.packets",
     "agent.trade_claims",
     "agent.shadow_outcomes",
+    "agent.llm_spend",
 ]
 ALL_TABLES = ["raw.documents", *CORE, *TEXT, *AGENT]
 
@@ -100,6 +101,7 @@ EXPECTED: dict[str, dict[str, set[str]]] = {
         "agent.adoption": RI,
         "agent.outcomes": RIU,
         "agent.shadow_outcomes": RI,
+        "agent.llm_spend": RI,
         "agent.change_proposals": RIU,
         **JOB_LOG,
     },

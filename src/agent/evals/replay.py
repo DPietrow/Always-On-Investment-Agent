@@ -172,28 +172,40 @@ def batched(
 ) -> Generate:
     """Batch API (50% price) through ``llm.backend``; the budget guard and ``llm.usage``
     accounting apply as for ``LLMClient.complete``."""
+    from agent import spend
     from agent.llm import BudgetExceeded
 
     def gen(prompt: Prompt, packets: dict[str, Packet]) -> dict[str, str | None]:
-        spent = llm.month_spend + llm.usage["cost_usd"]
+        spent = llm._spent()
         if spent >= llm.monthly_budget_usd and not llm.essential:
             raise BudgetExceeded(f"monthly LLM budget reached; {llm.job_name} is not essential")
         ids = {cid: f"c{i}" for i, cid in enumerate(packets)}  # custom ids: [a-zA-Z0-9_-]
         items: Sequence = [(ids[cid], prompt, user_message(p), 8000) for cid, p in packets.items()]
-        bid = llm.backend.submit_batch(items)
-        deadline = clock.now() + timeout
-        while llm.backend.batch_status(bid) != "ended":
-            if clock.now() >= deadline:
-                raise TimeoutError(f"batch {bid} did not finish in {timeout}")
-            clock.sleep(poll_s)
-        res = llm.backend.batch_results(bid)
-        out = {}
-        for cid, cus in ids.items():
-            c = res.get(cus)
-            out[cid] = None if c is None or c.refused else c.text
-            if c is not None:
-                llm.usage["tokens"] += c.tokens_in + c.tokens_out
-                llm.usage["cost_usd"] += c.cost_usd
-        return out
+
+        job = spend.CURRENT_JOB.set(llm.job_name)
+        try:
+            return _run_batch(llm, items, ids, clock, poll_s, timeout)
+        finally:
+            spend.CURRENT_JOB.reset(job)
 
     return gen
+
+
+def _run_batch(
+    llm, items, ids, clock: Clock, poll_s: float, timeout: dt.timedelta
+) -> dict[str, str | None]:
+    bid = llm.backend.submit_batch(items)
+    deadline = clock.now() + timeout
+    while llm.backend.batch_status(bid) != "ended":
+        if clock.now() >= deadline:
+            raise TimeoutError(f"batch {bid} did not finish in {timeout}")
+        clock.sleep(poll_s)
+    res = llm.backend.batch_results(bid)
+    out = {}
+    for cid, cus in ids.items():
+        c = res.get(cus)
+        out[cid] = None if c is None or c.refused else c.text
+        if c is not None:
+            llm.usage["tokens"] += c.tokens_in + c.tokens_out
+            llm.usage["cost_usd"] += c.cost_usd
+    return out

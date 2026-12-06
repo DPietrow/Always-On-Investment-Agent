@@ -85,6 +85,10 @@ def build_parser() -> argparse.ArgumentParser:
     bk.add_argument("--target", choices=["live", "test"], default="live")
     bk.add_argument("--file", help="restore-drill: dump to restore (default: newest offsite)")
 
+    co = sub.add_parser("cost", help="LLM spend from the ledger (any time)")
+    co.add_argument("--days", type=int, default=7, help="window length (default 7)")
+    co.add_argument("--send", action="store_true", help="also post to #log and e-mail it")
+
     pg = sub.add_parser("ping", help="post a timestamped line to #log (wake test, P5.8)")
     pg.add_argument("--note", default="ping", help="short label, e.g. wake-test")
 
@@ -568,6 +572,31 @@ def _cmd_backup(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_cost(args: argparse.Namespace) -> int:
+    import datetime as dt
+
+    import psycopg
+
+    from agent import costs, db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+
+    cfg = load_config()
+    now = SystemClock().now()
+    with psycopg.connect(db.role_dsn("evaluator", "live", cfg)) as conn:
+        s = costs.summary(conn, now - dt.timedelta(days=args.days), now, cfg.llm.monthly_budget_usd)
+    text = costs.render(s, f"LLM cost, last {args.days} day(s)")
+    print(text.replace("**", ""))
+    if args.send:
+        from agent.notify import send_email
+        from agent.outbox import discord_outbox
+
+        discord_outbox(cfg).post("log", text)
+        send_email(f"LLM cost, last {args.days} day(s)", text.replace("**", ""))
+        print("posted to #log and e-mailed")
+    return 0
+
+
 def _cmd_ping(args: argparse.Namespace) -> int:
     from agent.clock import SystemClock
     from agent.config import load_config
@@ -911,8 +940,20 @@ def _utf8_console() -> None:
             reconfigure(encoding="utf-8", errors="replace")
 
 
+def _enable_spend_ledger() -> None:
+    """Record every real Anthropic API response in agent.llm_spend (live DB, evaluator role).
+    Skipped quietly when config or secrets aren't set up yet (first-time setup)."""
+    import contextlib
+
+    from agent import db, spend
+
+    with contextlib.suppress(Exception):  # no config/secret yet: nothing to record into
+        spend.enable(db.role_dsn("evaluator", "live"))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     _utf8_console()
+    _enable_spend_ledger()
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command is None:
@@ -932,6 +973,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "run": _cmd_run,
         "golive": _cmd_golive,
         "ping": _cmd_ping,
+        "cost": _cmd_cost,
         "portfolio": _cmd_portfolio,
         "backup": _cmd_backup,
         "index": _cmd_index,

@@ -37,6 +37,7 @@ LOG_ROLE = {  # connection role for each job's run_job log (and its main work)
     "cash-check": "broker_sync",
     "judge-weekly": "evaluator",
     "calibrate-monthly": "evaluator",
+    "cost-report": "evaluator",
 }
 
 
@@ -265,7 +266,40 @@ def _calibrate_monthly(rt: Runtime, ctx: JobContext) -> None:
     rt.outbox().post("daily_report", sb.render(f"{prev2:%Y-%m}", cal_, arms, spy, "1m"))
 
 
+def _cost_report(rt: Runtime, ctx: JobContext) -> str:
+    """Budget alerts (each threshold once a month) every day; the weekly summary on Sundays.
+    Both go to #log and by e-mail. Returns the alert watermark for next time."""
+    from agent import costs
+
+    now = rt.clock.now()
+    budget = rt.cfg.llm.monthly_budget_usd
+    last = ctx.conn.execute(
+        "SELECT watermark FROM agent.job_runs WHERE job_name = 'cost-report'"
+        " AND status = 'success' ORDER BY job_run_id DESC LIMIT 1"
+    ).fetchone()
+    alerted = costs.parse_alerted(last[0] if last else None, now)
+    mtd = costs.month_to_date(ctx.conn, now)
+    messages = []
+    for t in costs.crossed(mtd, budget, alerted):
+        messages.append(("LLM budget alert", costs.alert_text(mtd, budget, t)))
+        alerted.add(t)
+    if now.weekday() == 6:  # Sunday: the weekly summary
+        s = costs.summary(ctx.conn, now - dt.timedelta(days=7), now, budget)
+        messages.append(("Weekly LLM cost report", costs.render(s)))
+    for subject, text in messages:
+        rt.outbox().post("log", text)
+        notify = rt.extra.get("notify")
+        if notify is None:
+            from agent.notify import send_email as notify
+        try:
+            notify(subject, text.replace("**", ""))
+        except Exception as e:
+            rt.outbox().post("log", f"(cost e-mail not sent: {str(e)[:150]})")
+    return costs.watermark(now, alerted)
+
+
 HANDLERS: dict[str, Callable[[Runtime, JobContext], object]] = {
+    "cost-report": _cost_report,
     "calibrate-monthly": _calibrate_monthly,
     "judge-weekly": _judge_weekly,
     "cash-check": _cash_check,
