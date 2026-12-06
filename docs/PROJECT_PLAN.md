@@ -91,7 +91,7 @@ The agent is built from five primitives plus an evaluation loop.
 
 | Primitive | What it is in this system |
 |---|---|
-| **Inbox** | Data ingestion: Gmail newsletters, Finnhub, SEC EDGAR, FRED, earnings transcripts, Fidelity positions (SnapTrade), and the owner's Discord messages |
+| **Inbox** | Data ingestion: Gmail newsletters, Finnhub, Tiingo, SEC EDGAR, FRED, earnings transcripts, Fidelity positions (SnapTrade), and the owner's Discord messages |
 | **Schedule** | Windows Task Scheduler jobs plus a queue of expected runs (`schedule_slots`) and a recovery job |
 | **Memory** | Postgres: conversation transcript, confirmed memory items, positions, recommendation ledger, outcomes |
 | **Permissions** | Postgres roles, scoped credentials in Windows Credential Manager, read-only broker access, owner-only Discord bot |
@@ -120,7 +120,8 @@ The agent is built from five primitives plus an evaluation loop.
 | Optional reranker | Qwen3-Reranker-0.6B (add only if retrieval quality needs it) |
 | LLMs (Claude API) | Haiku 5.5: tagging and extraction · Sonnet 5.5: generator and chat · Opus 5.5: verifier and judge |
 | Filings | `edgartools` (SEC EDGAR, no key; declared User-Agent; ≤ 10 req/s) |
-| Market data, news, estimates, insiders | Finnhub free tier (60 calls/min) |
+| Daily prices | Tiingo free tier (EOD, adjusted; 50 requests/hour, 1,000/day) |
+| News, recommendation trends, earnings surprises, calendar, insiders | Finnhub free tier (60 calls/min); price targets and estimates are premium and not used (see Decisions log, 2026-12-06) |
 | Macro | FRED API (free key, 120 req/min), ALFRED vintages |
 | Transcripts | roic.ai free key (latest 2 calls per company) |
 | Newsletters | Gmail API (`gmail.readonly`) on the owner's personal Gmail, reading only the label `investments` |
@@ -141,11 +142,11 @@ The agent is built from five primitives plus an evaluation loop.
 | Macro | FRED | What's the overall environment? (yield curve, CPI, fed funds, jobless claims, retail sales, credit spreads) | Daily 6:00 AM |
 | Fundamentals | SEC EDGAR (10-K, 10-Q, 8-K via `edgartools`) | Is the business actually good? | Daily 6:00 PM |
 | Insiders and institutions | EDGAR Form 4, 13F | Is smart money doing anything? (13F lags ~1 quarter: confirm, don't time) | Daily 6:00 PM |
-| Estimates, news, calendar | Finnhub | What's changing? (recommendation trends, price targets, earnings dates, company news) | Daily 6:00 PM + 6:00 AM |
+| Analyst sentiment, news, calendar | Finnhub | What's changing? (recommendation trends, earnings surprises, earnings dates, company news) | Daily 6:00 PM + 6:00 AM |
 | Management commentary | Earnings call transcripts (roic.ai) | What is management saying about demand, pricing, capex? | After each earnings call |
 | Narrative | Newsletters: **24/7 Wall St**, **The Daily Upside**, **Axios Markets** (all free); optional: The Transcript (weekly; free tier is partial) | What ideas are circulating? | Daily, mornings |
 | Portfolio | SnapTrade (Fidelity) | What does the owner actually hold and trade? | 7:00 PM, 8:00 AM, on recovery |
-| Prices for tracking | Finnhub daily candles; benchmark ETFs (SPY + sector ETFs such as XLK, XLE) | How are picks performing? | Daily 6:00 PM |
+| Prices for tracking | Tiingo daily EOD prices; benchmark ETFs (SPY + sector ETFs such as XLK, XLE) | How are picks performing? | Daily 6:00 PM |
 
 **Excluded:** social media sentiment (noisy, costly, prime prompt-injection channel) and anything behind a paywall or login (would require scraping).
 
@@ -504,7 +505,7 @@ All changeable things are text/config files in git; every change is a diff and c
 ## 12. Security and privacy
 
 ### 12.1 Secrets
-- All credentials in **Windows Credential Manager** via `keyring`: Claude API key, Finnhub, FRED, roic.ai, Gmail OAuth token, Discord bot token, SnapTrade personal key, Postgres role passwords.
+- All credentials in **Windows Credential Manager** via `keyring`: Claude API key, Finnhub, Tiingo, FRED, roic.ai, Gmail OAuth token, Discord bot token, SnapTrade personal key, Postgres role passwords.
 - Separate keys for this project only; each revocable independently.
 - Logs scrub secrets (some APIs put keys in URLs).
 
@@ -666,7 +667,7 @@ Exit criteria are pass/fail tests, not waiting periods. Anything that would othe
 **Phase 7: Judge + gate**
 - The judge, run over simulated history with seeded failure patterns, produces at least one proposal whose diagnosis names the seeded pattern.
 - **The regression rule blocks a deliberately worse prompt** and passes a deliberately better one.
-- One full proposal → replay → approval cycle completes in the test server.
+- One full proposal → replay → approval cycle completes in the test channels.
 - The monthly calibration report and scoreboard compute correctly on simulated data.
 
 **Phase 8: Paper trading**
@@ -744,6 +745,16 @@ The point-in-time data model (`available_at` / `known_at` on every row) lets the
 | Accounts in scope | Taxable only |
 | Adoption window | 10 trading days |
 | Report time | 8:30 AM ET (moved from the original 8:00 AM because the newsletter arrives ~8:15) |
+
+**Owner decisions during build setup (2026-12-06).** These change data sources and infrastructure only, not the investment policy above.
+
+| Decision | Resolution (2026-12-06) |
+|---|---|
+| Daily prices | **Tiingo** free tier (end-of-day, split/dividend adjusted) replaces Finnhub candles, which are premium |
+| Analyst data | Finnhub free tier only: daily snapshots of recommendation trends, earnings surprises and basic metrics drive an "analyst sentiment change" signal. Price targets and EPS/revenue estimates are premium and deferred; FMP Starter ($29/month) is the upgrade path if the eval loop shows they matter |
+| Discord | One server ("Warroom"). Separate `#test-*` channels (test-daily-report, test-chat, test-proposals, test-log) take the place of a test server; the live channels are used only after go-live |
+| Gmail OAuth publishing | Google requires home page, privacy and terms links on an authorized domain to publish. They are served from `dpietrow.github.io` (public repo `DPietrow.github.io`); the app is In production, unverified, personal use |
+| Offsite backups | Google Drive for desktop folder instead of OneDrive |
 
 ### Remaining open items
 1. Subscribe to The Daily Upside and Axios Markets with the personal Gmail and add them to the `investments` filter.

@@ -73,7 +73,7 @@ Long builds will compact context. Everything needed to resume lives in files, so
 - All "now" comes from `agent.clock`; a test fails the build if `datetime.now()` or `time.time()` appears outside `clock.py`.
 - Databases: `agent` (live), `agent_test` (tests and simulations; dropped and recreated freely). CI uses a `pgvector/pgvector` service container.
 - LLM calls in CI use recorded responses only. Live LLM calls happen only in local eval and simulation runs, through the budget-guarded client.
-- Discord: all logic talks to an `Outbox` interface. Tests use `FakeDiscord`; simulations post to the **test server**; the real server is used only after go-live (P8.1).
+- Discord: all logic talks to an `Outbox` interface. Tests use `FakeDiscord`; simulations post to the **test channels** (`#test-*` in the Warroom server; owner revision 2026-12-06: one server instead of a separate test server); the live channels are used only after go-live (P8.1). Wherever this plan says "test server", read "test channels"; "real server" means the live channels.
 
 ---
 
@@ -89,9 +89,9 @@ These need the owner: accounts, consents, admin rights, labels and approvals. Do
 | **H2. Windows prerequisites** | Install Git, Python 3.12, `uv`, PowerShell 7, Ollama; confirm PostgreSQL is running; install **pgvector** for your Postgres version (on Windows this is built with Visual Studio Build Tools and needs an admin prompt) | `uv --version`, `ollama --version`, `psql -c "select version()"`, `CREATE EXTENSION vector` succeeds in a scratch DB |
 | **H3. Postgres admin credential** | Store the Postgres superuser password in Credential Manager under `investment-agent/pg-owner` (the builder creates all other roles and stores their passwords itself) | Connection test |
 | **H4. Anthropic API key** | Create a key for this project only; set a monthly spend limit in the Console; store under `investment-agent/anthropic` | One-token test call |
-| **H5. Data API keys** | FRED, Finnhub, roic.ai keys stored under `investment-agent/fred`, `/finnhub`, `/roic`; provide the SEC User-Agent string (name + email) for `config.yaml` | One call per source |
+| **H5. Data API keys** | FRED, Finnhub, roic.ai, Tiingo keys stored under `investment-agent/fred`, `/finnhub`, `/roic`, `/tiingo`; provide the SEC User-Agent string (name + email) for `config.yaml` | One call per source |
 | **H6. Gmail** | Create label `investments` + filters for 24/7 Wall St, The Daily Upside, Axios Markets; subscribe to the two new newsletters; in Google Cloud Console create the project, enable the Gmail API, consent screen External, OAuth client "Desktop app"; save the client JSON to `%USERPROFILE%\.investment-agent\secrets\gmail_client.json`; **set publishing status to In production** | Builder runs `agent auth gmail`; owner clicks through consent once (allowed exception to batching: takes 1 minute) |
-| **H7. Discord** | Create **two servers**: a test server and the real one. Create the application and bot; enable Message Content intent; turn Public Bot off; invite the bot to both servers with Read/Send/Create Threads; create channels `#daily-report`, `#chat`, `#proposals`, `#log` on both; store the token under `investment-agent/discord`; provide your Discord user ID and the channel IDs for both servers | Bot connects; posts "hello" to test `#log` |
+| **H7. Discord** | *(Owner revision 2026-12-06: one server, Warroom, with `#test-*` channels in place of a test server.)* Create **two servers**: a test server and the real one. Create the application and bot; enable Message Content intent; turn Public Bot off; invite the bot to both servers with Read/Send/Create Threads; create channels `#daily-report`, `#chat`, `#proposals`, `#log` on both; store the token under `investment-agent/discord`; provide your Discord user ID and the channel IDs for both servers | Bot connects; posts "hello" to test `#log` |
 | **H8. SnapTrade** | Create a SnapTrade Personal account; connect Fidelity through their OAuth flow; store client ID and consumer key under `investment-agent/snaptrade-*`; tell the builder which account is the taxable one | Read-only positions call lists accounts |
 | **H9. Fidelity exports** | Download Portfolio Positions CSV and History CSVs (90-day chunks, as far back as you want history) into `%USERPROFILE%\.investment-agent\imports\` | Files parse |
 | **H10. Offsite backup** | Choose the OneDrive (or other) folder for encrypted backups; store a backup passphrase under `investment-agent/backup-key` (keep a copy somewhere safe: without it backups are unreadable) | Encrypt/decrypt round trip |
@@ -182,7 +182,7 @@ Each task: **Do** (what to build), **Verify** (commands that must pass), **Needs
 - Needs: H5.
 
 **P1.3 Prices**
-- Do: daily candles from Finnhub for watchlist + benchmarks (SPY, QQQ, XLK, sector SPDRs, SMH) into `core.prices_daily`; free-tier rate limiting.
+- Do: daily adjusted EOD prices from **Tiingo** (owner revision 2026-12-06; Finnhub candles are premium) for watchlist + benchmarks (SPY, QQQ, XLK, sector SPDRs, SMH) into `core.prices_daily`; free-tier rate limiting (50 requests/hour, 1,000/day; one request per ticker covers a date range).
 - Verify: recorded tests; contract test; gap check over a backfilled range.
 - Needs: H5.
 
@@ -191,8 +191,8 @@ Each task: **Do** (what to build), **Verify** (commands that must pass), **Needs
 - Verify: recorded tests; contract test; acceptance time used as `available_at`.
 - Needs: H5.
 
-**P1.5 Finnhub fundamentals, news and estimates**
-- Do: company news, recommendation trends, price targets, earnings calendar into `core.events`, estimates into `core.estimates_snap` (one snapshot per day, never overwritten). Record any field missing on the free tier in `PROGRESS.md` (S3 only if it breaks a planned signal).
+**P1.5 Finnhub fundamentals, news and analyst sentiment**
+- Do (owner revision 2026-12-06: price targets and EPS/revenue estimates are premium and deferred): company news and earnings calendar into `core.events`; recommendation trends, earnings surprises and basic metrics into `core.estimates_snap` (one snapshot per day, never overwritten), feeding an "analyst sentiment change" signal in P1.10 in place of estimate revisions. Record any other field missing on the free tier in `PROGRESS.md` (S3 only if it breaks a planned signal).
 - Verify: recorded tests; contract test.
 - Needs: H5.
 
@@ -217,7 +217,7 @@ Each task: **Do** (what to build), **Verify** (commands that must pass), **Needs
 - Needs: —
 
 **P1.10 Duplicate clustering and signals**
-- Do: cosine > 0.9 → shared `cluster_id`; signals: insider net buying, macro tailwind flags by sector, theme counts (from a `themes.yaml` seed), estimate revisions (live data only).
+- Do: cosine > 0.9 → shared `cluster_id`; signals: insider net buying, macro tailwind flags by sector, theme counts (from a `themes.yaml` seed), analyst sentiment change from recommendation-trend and earnings-surprise snapshots (live data only; replaces estimate revisions per the 2026-12-06 revision).
 - Verify: synthetic near-duplicate articles share a cluster; signal unit tests.
 - Needs: —
 
