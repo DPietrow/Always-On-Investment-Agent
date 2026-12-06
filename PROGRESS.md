@@ -15,9 +15,9 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 ## Human gates
 | Gate | Status | Notes |
 |---|---|---|
-| H1 GitHub repo | partial | Remote reachable via `git ls-remote`; owner to confirm it is private |
-| H2 Windows prereqs | partial | Git, Python 3.12, uv OK; pgvector files present for PG17. Missing pwsh 7, Ollama; Postgres listen_addresses fix needs admin |
-| H3 Postgres admin credential | pending | |
+| H1 GitHub repo | done 2026-12-05 | `git ls-remote` OK; owner confirmed private |
+| H2 Windows prereqs | done 2026-12-05 (pending `CREATE EXTENSION vector` test, needs H3) | pwsh 7.7.0, Ollama 0.40.21 + `qwen3-embedding:0.6b`, gitleaks 8.30.1 installed. PG17 `listen_addresses='localhost'` (backup `postgresql.conf.bak-20261205`), pg_hba already scram-sha-256 localhost-only. PG16/PG18 untouched (still `'*'`) |
+| H3 Postgres admin credential | pending | Owner runs `uv run agent secrets set pg-owner` |
 | H4 Anthropic key | pending | |
 | H5 Data API keys + SEC UA | pending | |
 | H6 Gmail | pending | |
