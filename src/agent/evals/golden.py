@@ -35,26 +35,34 @@ THEME_QUERIES = (
 
 
 def golden_queries(conn: psycopg.Connection, n: int = 20) -> list[dict]:
-    """Ticker queries for watchlist names that have transcripts or filings, plus themes."""
-    covered = [
-        r[0]
-        for r in conn.execute(
-            """
-        SELECT t.ticker FROM text.doc_tickers t JOIN text.documents d USING (doc_id)
-        WHERE d.doc_type IN ('transcript', '10-K', '10-Q') AND t.relevance >= 1.0
-        GROUP BY t.ticker ORDER BY count(*) DESC, t.ticker
+    """Theme queries plus one distinct question per company: operating companies (SEC profile,
+    no trusts or funds) with filings or transcripts, spread across sectors round-robin, the
+    question type rotating. (The first version cycled 3 tickers and repeated questions.)"""
+    from agent.inbox.sectors import NON_OPERATING_SIC
+
+    rows = conn.execute(
         """
-        )
-    ]
+        SELECT t.ticker, coalesce(p.sector_etf, '?'), count(*)
+        FROM text.doc_tickers t JOIN text.documents d USING (doc_id)
+        JOIN core.company_profile p ON p.ticker = t.ticker
+        WHERE d.doc_type IN ('transcript', '10-K', '10-Q') AND t.relevance >= 0.8
+          AND NOT (p.sic = ANY(%s))
+        GROUP BY t.ticker, p.sector_etf ORDER BY count(*) DESC, t.ticker
+        """,
+        (list(NON_OPERATING_SIC),),
+    ).fetchall()
+    by_sector: dict[str, list[str]] = {}
+    for t, sector, _ in rows:
+        by_sector.setdefault(sector, []).append(t)
+    picked: list[str] = []
+    while len(picked) < n - len(THEME_QUERIES) and any(by_sector.values()):
+        for sector in sorted(by_sector):
+            if by_sector[sector] and len(picked) < n - len(THEME_QUERIES):
+                picked.append(by_sector[sector].pop(0))
     queries = [{"query": q, "tickers": None} for q in THEME_QUERIES]
-    i = 0
-    while len(queries) < n and covered:
-        t = covered[i % len(covered)]
-        template = QUERY_TEMPLATES[(i // len(covered)) % len(QUERY_TEMPLATES)]
+    for i, t in enumerate(picked):
+        template = QUERY_TEMPLATES[i % len(QUERY_TEMPLATES)]
         queries.append({"query": template.format(t=t), "tickers": [t]})
-        i += 1
-        if i > 10 * n:
-            break
     return queries[:n]
 
 
