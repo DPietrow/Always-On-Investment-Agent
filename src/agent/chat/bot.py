@@ -176,32 +176,47 @@ class BotCore:
                 )
                 conn.commit()
                 return Reply(f"error: {type(e).__name__}")
-            self._say(conn, where, m.channel_id, m.thread_id, run_id, reply.text)
-            for item_id, content in reply.retirements:
+            extras = [memory.retire_message(i, c) for i, c in reply.retirements] + [
+                memory.proposal_message(i, p) for i, p in reply.proposals
+            ]
+            if len(extras) == 1:  # one proposal: part of the answer (one message to ✅)
+                merged = reply.text.rstrip() + "\n\n" + extras[0]
                 self._say(
-                    conn,
-                    where,
-                    m.channel_id,
-                    m.thread_id,
-                    run_id,
-                    memory.retire_message(item_id, content),
+                    conn, where, m.channel_id, m.thread_id, run_id, merged, tag=_tag(extras[0])
                 )
-            for item_id, p in reply.proposals:
-                self._say(
-                    conn,
-                    where,
-                    m.channel_id,
-                    m.thread_id,
-                    run_id,
-                    memory.proposal_message(item_id, p),
-                )
+            else:  # several: each needs its own message so each can get its own ✅
+                self._say(conn, where, m.channel_id, m.thread_id, run_id, reply.text)
+                for e in extras:
+                    self._say(conn, where, m.channel_id, m.thread_id, run_id, e)
             conn.commit()
         return reply
 
-    def _say(self, conn, where, channel_id, thread_id, run_id, text) -> None:
+    def _say(self, conn, where, channel_id, thread_id, run_id, text, tag: str = "") -> None:
+        """``tag`` ([memory #N] / [retire #N]): recorded on every chunk of a long message, so
+        the owner's ✅ counts on whichever part it lands."""
         for chunk in _chunks(text or "(no answer)"):
             sent = self.send(where, sanitize(chunk))
-            self._store(conn, sent, channel_id, thread_id, run_id, "agent", chunk, self.clock.now())
+            body = chunk if (not tag or tag in chunk) else chunk + "\n" + tag
+            self._store(conn, sent, channel_id, thread_id, run_id, "agent", body, self.clock.now())
+
+    def _ack(self, conn, message_id: str, item_id: int, what: str) -> None:
+        """Say in the same channel/thread that the owner's ✅ took effect (the chat model reads
+        the history, and without this it kept calling confirmed items pending)."""
+        where = conn.execute(
+            "SELECT channel_id, thread_id FROM agent.messages WHERE discord_id = %s", (message_id,)
+        ).fetchone()
+        row = conn.execute(
+            "SELECT kind, content FROM agent.memory_items WHERE item_id = %s", (item_id,)
+        ).fetchone()
+        if not where or not row:
+            return
+        kind, content = row
+        text = (
+            f'✅ Done: {kind.replace("_", " ")} #{item_id} is now active: "{content}"'
+            if what == "confirmed"
+            else f'✅ Retired {kind.replace("_", " ")} #{item_id}: "{content}" (kept in history)'
+        )
+        self._say(conn, where[1] or where[0], where[0], where[1], None, text)
 
     def _proposal_text(self, pid: int) -> str:
         """The proposal's #proposals post (diagnosis and replay), for the PR description."""
@@ -254,8 +269,12 @@ class BotCore:
                 result = "approved" if reply.startswith("✅") else "not approved"
             elif r.emoji == CONFIRM and retire_id is not None:
                 result = "retired" if memory.retire(conn, retire_id, self.clock.now()) else None
+                if result:
+                    self._ack(conn, r.message_id, retire_id, "retired")
             elif r.emoji == CONFIRM and item is not None:
                 result = "confirmed" if memory.confirm(conn, item, self.clock.now()) else None
+                if result:
+                    self._ack(conn, r.message_id, item, "confirmed")
             elif r.emoji in THUMBS and run_id is not None:
                 conn.execute(
                     "INSERT INTO agent.human_labels (run_id, reaction, labeled_at)"
@@ -282,6 +301,11 @@ class BotCore:
             if self.on_message(m) is not None:
                 handled += 1
         return handled
+
+
+def _tag(text: str) -> str:
+    m = memory.MEMORY_TAG.search(text) or memory.RETIRE_TAG.search(text)
+    return m[0] if m else ""
 
 
 def _log_error(where: str, e: BaseException) -> None:

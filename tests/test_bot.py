@@ -195,3 +195,30 @@ def test_catch_up_handles_missed_once(setup):
     assert bot.catch_up(missed) == 2
     assert bot.catch_up(missed) == 0  # already stored: not answered twice
     assert bot.last_seen(CHAT) == str(sent.n)
+
+
+def test_one_proposal_is_one_message_and_check_is_acknowledged(setup):
+    """H15: the answer and the proposal came as two messages, and after the owner's ✅ the bot
+    said nothing, so the chat model kept calling confirmed items pending."""
+    reader, _, owner = setup
+    sent = Sent()
+    bot = core(reader, Model(propose(), text("I'll propose that.")), sent)
+    bot.on_message(msg(30, content="Exclude defense stocks"))
+    assert len(sent.items) == 1
+    only = sent.items[0][1]
+    assert "I'll propose that." in only and "[memory #" in only
+    assert bot.on_reaction(Reaction(str(sent.n), "✅", OWNER)) == "confirmed"
+    assert len(sent.items) == 2 and "is now active" in sent.items[-1][1]
+    # replaying the same ✅ (startup catch-up) changes nothing and says nothing
+    assert bot.on_reaction(Reaction("9001", "✅", OWNER), replay=True) is None
+    assert len(sent.items) == 2
+    with psycopg.connect(owner) as c:
+        bodies = [
+            b
+            for (b,) in c.execute(
+                "SELECT body FROM agent.messages WHERE author='agent' AND channel_id=%s"
+                " ORDER BY msg_id",
+                (CHAT,),
+            )
+        ]
+    assert "is now active" in bodies[-1]  # in the history the chat model reads
