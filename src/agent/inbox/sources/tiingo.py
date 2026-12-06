@@ -64,7 +64,12 @@ class TiingoPrices:
         end = self.end or clock.today()
         for ticker in self.tickers:
             last = self._last.get(ticker)
-            begin = max(self.start, last - dt.timedelta(days=REFETCH_DAYS)) if last else self.start
+            incremental = last and self.end is None  # an explicit window (backfill) is exact
+            begin = (
+                max(self.start, last - dt.timedelta(days=REFETCH_DAYS))
+                if incremental
+                else self.start
+            )
             if begin > end:
                 continue
             try:

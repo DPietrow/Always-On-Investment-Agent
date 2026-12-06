@@ -38,7 +38,8 @@ class FredSource:
         self.start, self.end = start, end
 
     def fetch(self, since: str | None, clock: Clock) -> Iterator[Payload]:
-        rt_start = parse_date(since) if since else self.start
+        # an explicit window (backfill) is exact; live runs continue from the watermark
+        rt_start = parse_date(since) if since and self.end is None else self.start
         rt_end = self.end or clock.today()
         if rt_start > rt_end:
             return

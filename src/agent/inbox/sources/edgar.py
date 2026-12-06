@@ -143,7 +143,8 @@ class EdgarFilings:
 
     def fetch(self, since: str | None, clock: Clock) -> Iterator[Payload]:
         end = self.end or clock.today()
-        begin = max(self.start, parse_date(since) - REFETCH) if since else self.start
+        incremental = since and self.end is None  # an explicit window (backfill) is exact
+        begin = max(self.start, parse_date(since) - REFETCH) if incremental else self.start
         for t in self.tickers:
             cik = self._ciks.get(t)
             if cik is None:

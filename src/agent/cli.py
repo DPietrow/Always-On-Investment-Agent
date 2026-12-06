@@ -39,6 +39,23 @@ def build_parser() -> argparse.ArgumentParser:
     idx.add_argument("--limit", type=int, default=500)
     idx.add_argument("--no-llm", action="store_true", help="rules-only tagging (no Haiku calls)")
 
+    bf = sub.add_parser(
+        "backfill", help="load a historical window, replay the pipeline (sim clock)"
+    )
+    bf.add_argument("--from", dest="start", required=True, type=_date)
+    bf.add_argument("--to", dest="end", required=True, type=_date)
+    bf.add_argument("--target", choices=["test", "live"], default="test")
+    bf.add_argument(
+        "--sources",
+        default=",".join(["sec-tickers", "fred", "tiingo-prices", "finnhub", "roic", "edgar"]),
+    )
+    bf.add_argument("--no-llm", action="store_true")
+
+    gp = sub.add_parser("gaps", help="gap check against the trading calendar")
+    gp.add_argument("--from", dest="start", required=True, type=_date)
+    gp.add_argument("--to", dest="end", required=True, type=_date)
+    gp.add_argument("--target", choices=["test", "live"], default="test")
+
     ev = sub.add_parser("eval", help="golden sets and metrics")
     ev.add_argument("what", choices=["golden-export", "retrieval", "tagging"])
     ev.add_argument("--target", choices=["test", "live"], default="live")
@@ -142,6 +159,77 @@ def _cmd_index(args: argparse.Namespace) -> int:
         f"tags={stats.tagged}{cost}" + (f" error={result.error}" if result.error else "")
     )
     return 0 if result.status == "success" else 1
+
+
+def _cmd_backfill(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db, migrate
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.inbox.embed import Embedder
+    from agent.inbox.sources.registry import build
+    from agent.inbox.tagging import LLMResolver, Universe
+    from agent.llm import AnthropicLLM
+    from agent.sim.backfill import backfill
+
+    cfg = load_config()
+    dsn = db.owner_dsn(args.target, cfg)
+    db.ensure_database(dsn)
+    with psycopg.connect(dsn) as conn:
+        migrate.migrate(conn)
+        sources = {
+            n: build(n, cfg, SystemClock(), args.start, args.end)
+            for n in args.sources.split(",")
+            if n
+        }
+        resolver = None if args.no_llm else LLMResolver(AnthropicLLM(), conn, SystemClock())
+        report = backfill(
+            conn,
+            sources,
+            args.start,
+            args.end,
+            cfg.universe.tickers,
+            Embedder(),
+            lambda c: Universe.from_db(c, prior=cfg.universe.tickers),
+            resolver,
+        )
+    for name, stats in report.ingested.items():
+        print(
+            f"  {name:<14} {report.statuses[name]:<10} fetched={stats.fetched} "
+            f"stored={stats.stored} duplicates={stats.duplicates}"
+        )
+    print(
+        f"  index: documents={report.index.documents} chunks={report.index.chunks} "
+        f"tags={report.index.tagged}; signal days={report.signal_days}"
+    )
+    if resolver:
+        print(f"  llm: calls={resolver.calls} cost=${resolver.cost_usd:.4f}")
+    bad = [n for n, s in report.statuses.items() if not s.startswith("success")]
+    for f in report.replay_failures:
+        print(f"  replay failure: {f}")
+    return 1 if bad or report.replay_failures else 0
+
+
+def _cmd_gaps(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db
+    from agent.config import load_config
+    from agent.inbox import gaps
+
+    cfg = load_config()
+    with psycopg.connect(db.owner_dsn(args.target, cfg)) as conn:
+        pg = gaps.price_gaps(conn, cfg.universe.tickers, args.start, args.end)
+        fg = gaps.fred_gaps(conn, args.start, args.end)
+        missing_avail = gaps.rows_without_available_at(conn)
+    for name, days in {**pg, **fg}.items():
+        print(f"  GAP {name}: {len(days)} days, e.g. {', '.join(map(str, days[:5]))}")
+    print(
+        f"gaps: prices {len(pg)} tickers, fred {len(fg)} series; rows without available_at: "
+        f"{missing_avail}"
+    )
+    return 1 if pg or fg or missing_avail else 0
 
 
 def _cmd_eval(args: argparse.Namespace) -> int:
@@ -289,6 +377,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "auth": _cmd_auth,
         "index": _cmd_index,
         "eval": _cmd_eval,
+        "backfill": _cmd_backfill,
+        "gaps": _cmd_gaps,
     }
     return handlers[args.command](args)
 

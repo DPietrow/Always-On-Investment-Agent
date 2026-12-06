@@ -83,7 +83,7 @@ class FinnhubSource:
         today = self.end or clock.today()
         fetched_at = clock.now()
         news_from = max(self.start, today - NEWS_LOOKBACK)
-        if since:
+        if since and self.end is None:  # an explicit window (backfill) is exact
             news_from = max(news_from, parse_date(since) - REFETCH)
         meta = {"fetched_at": fetched_at.isoformat()}
         for t in self.tickers:

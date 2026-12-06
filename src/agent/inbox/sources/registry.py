@@ -10,6 +10,15 @@ from agent.config import AppConfig
 from agent.inbox.http import HttpClient
 from agent.secrets import get_secret
 
+
+def _net_clock():
+    """Network pacing (rate limits, retry backoff) always uses real time, even when the job
+    runs on a simulated clock: a simulated sleep would let a backfill hammer a real API."""
+    from agent.clock import SystemClock
+
+    return SystemClock()
+
+
 SourceFactory = Callable[[AppConfig, Clock, dt.date | None, dt.date | None], object]
 FACTORIES: dict[str, SourceFactory] = {}
 
@@ -26,7 +35,7 @@ def factory(name: str) -> Callable[[SourceFactory], SourceFactory]:
 def _fred(cfg, clock, start, end):
     from agent.inbox.sources.fred import FredSource
 
-    http = HttpClient("fred", rate=(100, 60.0), clock=clock)
+    http = HttpClient("fred", rate=(100, 60.0), clock=_net_clock())
     return FredSource(
         cfg.universe.fred_series, get_secret("fred"), http, start or cfg.universe.history_start, end
     )
@@ -36,7 +45,7 @@ def _fred(cfg, clock, start, end):
 def _tiingo(cfg, clock, start, end):
     from agent.inbox.sources.tiingo import RATE, TiingoPrices
 
-    http = HttpClient("tiingo-prices", rate=RATE, clock=clock)
+    http = HttpClient("tiingo-prices", rate=RATE, clock=_net_clock())
     return TiingoPrices(
         cfg.universe.tickers, get_secret("tiingo"), http, start or cfg.universe.history_start, end
     )
