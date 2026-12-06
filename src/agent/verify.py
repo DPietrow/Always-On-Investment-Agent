@@ -352,6 +352,33 @@ def _multi(fn: Callable[[], list[CheckResult]]) -> Callable[[], list[CheckResult
 
 
 PHASE_CHECKS: dict[int, list[Callable[[], CheckResult]]] = {
+    5: [
+        _cmd_check("ruff check", _uv("ruff", "check", ".")),
+        _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),
+        _cmd_check(
+            "six outage simulations + concurrency test",
+            _uv("pytest", "-q", "tests/test_outage_sims.py", "tests/test_recover.py"),
+        ),
+        _cmd_check(
+            "slots, /away, missing-report check, runner, task XML",
+            _uv(
+                "pytest",
+                "-q",
+                "tests/test_slots.py",
+                "tests/test_away_checks.py",
+                "tests/test_runner.py",
+                "tests/test_tasks.py",
+                "tests/test_backup.py",
+            ),
+        ),
+        _cmd_check("task XML exports and validates", _uv("agent", "tasks", "export")),
+        _cmd_check(
+            "restore drill: newest offsite backup (live)", _uv("agent", "backup", "restore-drill")
+        ),
+        _manual("tasks registered under the owner's account (P5.6)", "owner step (H16, S4)"),
+        _manual("real-hardware wake + recovery on resume (P5.8)", "owner step (H16)"),
+        _gitleaks_history,
+    ],
     4: [
         _cmd_check("ruff check", _uv("ruff", "check", ".")),
         _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),

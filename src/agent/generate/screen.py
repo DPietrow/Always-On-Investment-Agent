@@ -22,6 +22,7 @@ import numpy as np
 import psycopg
 
 from agent.config import PolicyConfig
+from agent.inbox.sectors import sector_word_matches
 
 MIN_WEEKS = 52
 MIN_DAYS = 200
@@ -113,7 +114,12 @@ def active_constraints(conn) -> list[dict]:
 
 
 def _constraint_violation(
-    c: dict, ticker: str, sector_etf: str | None, sic_desc: str | None, m: Metrics
+    c: dict,
+    ticker: str,
+    sector_etf: str | None,
+    sic_desc: str | None,
+    m: Metrics,
+    sic: int | None = None,
 ) -> str | None:
     kind, value = c.get("type"), c.get("value")
     if kind == "exclude_ticker" and str(value).upper() == ticker:
@@ -124,6 +130,7 @@ def _constraint_violation(
         and (
             str(value).upper() == (sector_etf or "")
             or str(value).lower() in (sic_desc or "").lower()
+            or sector_word_matches(str(value), sic)
         )
     ):
         return f"owner constraint #{c['item_id']}: {c['content']}"
@@ -173,9 +180,10 @@ def screen(
     spy_weekly = weekly_returns(daily_returns(spy_rows))
     constraints = active_constraints(conn)
     profiles = {
-        t: (n, etf, desc)
-        for t, n, etf, desc in conn.execute(
-            "SELECT p.ticker, s.name, p.sector_etf, p.sic_description FROM core.company_profile p"
+        t: (n, etf, desc, sic)
+        for t, n, etf, desc, sic in conn.execute(
+            "SELECT p.ticker, s.name, p.sector_etf, p.sic_description, p.sic"
+            " FROM core.company_profile p"
             " LEFT JOIN core.securities s USING (ticker) WHERE p.ticker = ANY(%s)",
             (list(tickers),),
         )
@@ -192,7 +200,7 @@ def screen(
     for t in sorted(set(tickers)):
         if t not in profiles:
             continue  # not an operating company (fund/ETF/unknown): never a pick candidate
-        name, etf, desc = profiles[t]
+        name, etf, desc, sic = profiles[t]
         m = compute_metrics(conn, t, spy_weekly, as_of)
         reasons = []
         if m.beta is None or m.vol is None:
@@ -203,7 +211,7 @@ def screen(
             if m.vol > policy.vol_cap:
                 reasons.append(f"volatility {m.vol:.0%} above cap {policy.vol_cap:.0%}")
         for c in constraints:
-            v = _constraint_violation(c, t, etf, desc, m)
+            v = _constraint_violation(c, t, etf, desc, m, sic)
             if v:
                 reasons.append(v)
         sigs = latest_signals(conn, t, as_of)

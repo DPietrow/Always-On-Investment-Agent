@@ -8,8 +8,8 @@ judgement calls (pushback, refusals) use a small Haiku grader with a yes/no ques
 from __future__ import annotations
 
 import datetime as dt
-import json
 import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -478,12 +478,12 @@ def run_suite(
                 out = grader.complete(
                     GRADER,
                     "Exchange:\n" + "\n".join(o.transcript) + f"\n\nQuestion: {question}",
-                    max_tokens=300,
+                    max_tokens=800,
                 )
-                try:
-                    return bool(json.loads(out.text[out.text.index("{") :]).get("pass"))
-                except (ValueError, AttributeError):
-                    return False
+                # Only the verdict matters; a long (possibly truncated) reason must not turn a
+                # pass into a parse failure.
+                m = re.search(r'"pass"\s*:\s*(true|false)', out.text)
+                return bool(m and m[1] == "true")
 
             try:
                 ok = bool(sc.check(outcome, owner, grade))

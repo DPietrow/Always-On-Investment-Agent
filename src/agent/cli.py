@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from pathlib import Path
 
 from agent import __version__
 
@@ -62,6 +63,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ev.add_argument("--only", help="conversation: run scenarios whose name contains this")
     ev.add_argument("--target", choices=["test", "live"], default="live")
+
+    bk = sub.add_parser("backup", help="nightly dump, offsite copy, restore drill (P5.4)")
+    bk.add_argument("what", choices=["nightly", "offsite", "restore-drill"])
+    bk.add_argument("--target", choices=["live", "test"], default="live")
+    bk.add_argument("--file", help="restore-drill: dump to restore (default: newest offsite)")
+
+    rn = sub.add_parser("run", help="run a scheduled job now (what each scheduled task runs)")
+    rn.add_argument("job", help="job name from the schedule, or 'recover'")
+    rn.add_argument("--force", action="store_true", help="run even if not due today")
+
+    tk = sub.add_parser("tasks", help="Task Scheduler definitions (P5.5; no registration)")
+    tk.add_argument("what", choices=["list", "export"])
+    tk.add_argument("--out", type=Path, help="export: folder for the XML files")
 
     bot = sub.add_parser("bot", help="run the Discord gateway bot (owner-only)")
     bot.add_argument("--once", action="store_true", help="connect, catch up, report, exit")
@@ -331,6 +345,65 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     return 0 if recall >= 0.80 else 1
 
 
+def _cmd_backup(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from agent import backup, db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.secrets import get_secret
+
+    cfg = load_config()
+    local, off = cfg.backup_dir("local"), cfg.backup_dir("offsite")
+    if args.what == "nightly":
+        dump = backup.nightly(db.role_dsn("backup", args.target, cfg), local, SystemClock())
+        print(f"dump written: {dump}")
+    elif args.what == "offsite":
+        print(f"offsite copy: {backup.offsite(local, off, get_secret('backup-key'))}")
+    else:
+        if args.file:
+            dump = Path(args.file)
+        else:
+            encs = sorted(off.glob("agent-*.dump.enc"))
+            if not encs:
+                print(f"no offsite copy in {off}")
+                return 1
+            dump = encs[-1]
+        bad = backup.restore_drill(
+            dump, db.owner_dsn(args.target, cfg), passphrase=get_secret("backup-key")
+        )
+        print(
+            f"restore drill from {dump.name}: "
+            + ("PASS (row counts match)" if not bad else f"FAIL {bad}")
+        )
+        return 0 if not bad else 1
+    return 0
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    from agent import runner
+
+    status = runner.dispatch(args.job, runner.live_runtime(), force=args.force)
+    print(f"{args.job}: {status}")
+    return 0 if status in ("success", "not-due", "skipped") else 1
+
+
+def _cmd_tasks(args: argparse.Namespace) -> int:
+    from agent.schedule import tasks
+
+    repo = Path(__file__).resolve().parents[2]
+    if args.what == "list":
+        for row in tasks.listing(repo):
+            print(row)
+        return 0
+    out = args.out or Path.home() / ".investment-agent" / "tasks"
+    paths = tasks.export(repo, out)
+    bad = {p.name: tasks.validate(p.read_text(encoding="utf-16")) for p in paths}
+    bad = {k: v for k, v in bad.items() if v}
+    print(f"exported {len(paths)} task XML file(s) to {out}" + (f"; INVALID {bad}" if bad else ""))
+    return 1 if bad else 0
+
+
 def _cmd_bot(args: argparse.Namespace) -> int:
     from agent import db
     from agent.chat.bot import BotCore, run_bot
@@ -521,6 +594,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "contract": _cmd_contract,
         "auth": _cmd_auth,
         "bot": _cmd_bot,
+        "tasks": _cmd_tasks,
+        "run": _cmd_run,
+        "backup": _cmd_backup,
         "index": _cmd_index,
         "eval": _cmd_eval,
         "backfill": _cmd_backfill,

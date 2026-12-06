@@ -69,7 +69,9 @@ class Sent:
 @pytest.fixture
 def setup(migrated_dsn, reader_dsn):
     with psycopg.connect(migrated_dsn) as c:
-        c.execute("TRUNCATE agent.messages, agent.memory_items, agent.runs CASCADE")
+        c.execute(
+            "TRUNCATE agent.messages, agent.memory_items, agent.runs, agent.away_periods CASCADE"
+        )
         run_id = c.execute(
             "INSERT INTO agent.runs (job_name, run_date, mode, report_text,"
             " created_at) VALUES ('report', '2026-03-13', 'simulated',"
@@ -163,6 +165,15 @@ def test_retirement_needs_owner_check(setup):
     assert bot.on_reaction(Reaction(str(sent.n), "✅", OWNER)) == "retired"
     with psycopg.connect(owner) as c:
         assert c.execute("SELECT status FROM agent.memory_items").fetchone()[0] == "retired"
+
+
+def test_away_command(setup):
+    reader, _, owner = setup
+    model, sent = Model(), Sent()
+    core(reader, model, sent).on_message(msg(30, content="/away until Monday"))
+    assert model.calls == 0 and "Away noted until Monday 2026-03-16" in sent.items[-1][1]
+    with psycopg.connect(owner) as c:
+        assert c.execute("SELECT count(*) FROM agent.away_periods").fetchone()[0] == 1
 
 
 def test_thumbs_on_report_records_label(setup):

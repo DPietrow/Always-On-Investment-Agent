@@ -76,5 +76,54 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 - 2026-12-06 P1.1 b8fe760, P1.2 548c041, P1.3 69cb23a, P1.5 c75ba99, P1.6 2920908, P1.4 fcd6069, P1.7 44c8fce (Gmail consent pending owner), P1.8 5d58e90, P1.9 4abde47. Live contract tests pass: fred, tiingo-prices, finnhub, roic, edgar. Started long-running historical ingest into live `agent` DB (sec-tickers, fred, tiingo, finnhub, roic, edgar, then index) from history_start 2023-01-01; log in the session scratchpad (live_ingest.log).
 - 2026-12-06 ~01:55 ET STOPPED (usage limit). Branch build/phase-3 (from build/phase-2 from build/phase-1). Done since last entry: P1.10 640c1f8, P1.11 374a7c7, P1.12 828d108, verify-phase-1 suite e4103fc, Finnhub 403 skip 5546afe; P2.1 24c8a2e, P2.2 02f3909, P2.3 90f60a8, P2.4 715d4ba (live test post OK), P2.5 ecd1c71, P2.6 cmd 781e130; P3.1+P3.2 44178de, P3.3 cc72917 (140/140 seeded errors caught, 0/20 false), P3.5 d070f8d, P3.4 code + rubric v0 draft (this commit). Live DB: 2342 docs/3681 chunks indexed; LLM spend so far ~$0.04.
   NEXT (in order): (1) `agent verify phase 1` (needs Tiingo hourly quota; creates agent_phase1_test); (2) `agent sim report --from 2026-10-05 --to 2026-11-06 --db agent_phase1_test` (P2.6, ~$2, posts [SIM] reports to #test-daily-report); (3) `agent eval injection` (P3.4 live, ~$1); (4) re-run `agent ingest edgar --target live` to fill core.company_profile; (5) Phase 2/3 verify suites. Owner gates pending: Gmail consent (`uv run agent auth gmail`), H12 labels (`agent eval golden-export` then fill CSVs), H13 rubric v0 review (prompts/verifier_rubric.md), H14 later; main + phase-0-complete tag need owner push.
+- 2026-12-06 04:31-04:55 ET resumed. Phase 1 exit run: 7 pass / 1 fail (ANT "gap": Anthropic listed 2026-11-19, after the window; fixed 75a2b7f with core.listings) / 3 manual (Gmail consent, H12 labels). Live injection suite with generator v2: 12/12 pass ($0.37; v1 repeated injected content in invented open questions: fixed 6802e4b). P4.1 aec93e3, P4.2 ea2b05e, P4.3 8d82673, P4.4 4e6cf69. Starting P2.6 sim report run on agent_sim_test (copy of agent_phase1_test), 2026-10-05..11-06, cost cap $5, posts [SIM] reports to #test-daily-report (long-running). Phase 1 exit to be re-run after 05:32 ET (Tiingo hourly quota).
 - 2026-12-06 Push of main + tag phase-0-complete was blocked by the Claude Code auto-mode classifier (the allow rule covers only build/*). main and the tag stay local; owner can run: git push origin main phase-0-complete
 - 2026-12-06 CI: run #3 failed (Linux didn't expand `%USERPROFILE%` in backup paths; fixed in code); **run #4 green on a49178d** (lint, test with pgvector service, gitleaks full history), confirmed in the browser. Phase 0 exit: all checks pass. The clean-Windows-user check was approximated with a fresh clone plus tests (a real clean user needs admin rights and owner consent); the owner may run `scripts/windows/setup.ps1` under a new user later. **Phase 0 complete.**
+- 2026-12-06 04:40 ET `agent verify phase 1`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS fault injection + dedupe + watermark tests
+  - MANUAL live contract tests: passed except gmail (gmail-token missing) (owner step)
+  - PASS backfill 20+ trading days
+  - FAIL zero gaps (prices + daily FRED): {'ANT': 27}
+  - PASS 100% rows have available_at
+  - PASS idempotent rerun adds zero rows
+  - MANUAL tagging precision >= 0.95: needs owner labels (H12): agent eval golden-export
+  - MANUAL retrieval recall@8 >= 0.80: needs owner labels (H12)
+  - PASS gitleaks full history
+- 2026-12-06 04:45-04:52 ET. P2.6 sim run: 25/25 reports posted to #test-daily-report ($0.51). But 20/25 failed the L1 numbers check (posted with the warning banner), and there were 0 picks. Causes: the sim DB had too little price history for beta (fixed: a full Tiingo fetch now loads 2 years before the start date), and the generator computed its own numbers (fixed: generator v3, and L1 now compares magnitudes) in 714b072. The sim must be rerun on a DB backfilled with the lookback. P4.1 `agent bot` command cdf5851 (live --once connect to Warroom OK). P4.6 suite 813b19a: first full live run 29/32 ($0.39). Fixes in ce024c8: sector words map to SIC ranges, chat prompt v2, grader verdict parsing. All 3 failing scenarios were rerun singly; 2 now pass, and the third (pushback-new-evidence) failed only on grader output parsing, which is fixed. P4 exit suite 4f73654. build/phase-4 pushed. Phase 5 started on build/phase-5: P5.1 slots + scheduler/backup roles (migration 0013, wip), P5.3 1410197.
+- 2026-12-06 05:06 ET `agent verify phase 5`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS six outage simulations + concurrency test
+  - PASS slots, /away, missing-report check, runner, task XML
+  - PASS task XML exports and validates
+  - FAIL restore drill: newest offsite backup (live): restore drill from agent-20261206-0457.dump.enc: FAIL {'agent.job_runs': (13, 8), 'agent.schedule_slots': (57, 0), 'agent.signals': (18, 0), 'core.macro_obs': (
+  - MANUAL tasks registered under the owner's account (P5.6): owner step (H16, S4)
+  - MANUAL real-hardware wake + recovery on resume (P5.8): owner step (H16)
+  - PASS gitleaks full history
+- 2026-12-06 05:10 ET `agent verify phase 5`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS six outage simulations + concurrency test
+  - PASS slots, /away, missing-report check, runner, task XML
+  - PASS task XML exports and validates
+  - PASS restore drill: newest offsite backup (live)
+  - MANUAL tasks registered under the owner's account (P5.6): owner step (H16, S4)
+  - MANUAL real-hardware wake + recovery on resume (P5.8): owner step (H16)
+  - PASS gitleaks full history
+- 2026-12-06 04:52-05:10 ET Phase 5 on build/phase-5:
+  - P5.1 53381f4: schedule slots; scheduler and backup roles (migration 0013).
+  - P5.2 1b2e7e6: recovery and welcome-back digest.
+  - P5.3 1410197: /away and the 9:15 missing-report check.
+  - P5.4 7e702b2 + 34b336e: backups.
+    - Dumps run as the `backup` role via SET ROLE pg_read_all_data (NOINHERIT). Migration 0014 adds an RLS read policy so memory_items rows get dumped.
+    - Dump-time row-count manifest. Offsite copy is chunked AES-256-GCM to G:\My Drive\Backups (8 kept). Local retention is 14 days.
+    - Live restore drill passed.
+  - P5.5 c8416a0 + 359d822: Task Scheduler XML for 13 jobs + bot + recover. `agent tasks list/export`. `agent run <job>` production dispatcher with per-job least-privilege roles.
+    - Report L1 scores are written through the evaluator role, because agent_reader may not write verifier_scores.
+    - Live smoke runs OK: maintenance as scheduler (57 slots + dump), ingest-morning as ingest_writer, missing-report-check.
+  - P5.7 5a1f2e1: 6 outage sims + concurrency test.
+  - `agent verify phase 5`: 7 pass / 0 fail / 2 manual (H16: task registration P5.6 and the wake test P5.8 need the owner's Windows password and S4 approval).
+  - Assumption: the official Task Scheduler XSD isn't shipped with Windows, so XML gets structural validation; registration (H16) is the final check.
+  - setup now generates pg-scheduler and pg-backup passwords in Credential Manager. Migrations 0013/0014 are applied to live `agent` and test.

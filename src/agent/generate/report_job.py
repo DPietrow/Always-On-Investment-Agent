@@ -43,6 +43,9 @@ class ReportDeps:
     outbox: Outbox
     refresh_inbox: Callable[[JobContext], None] | None = None  # gmail fetch + index (live)
     verify: Callable[[Report, Packet], list[Check]] | None = l1.verify_l1
+    # Production: L1 scores are written by the evaluator role (agent_reader may not write
+    # agent.verifier_scores). None: store on the job's own connection (tests, simulations).
+    scores_dsn: str | None = None
 
 
 def anchor_arrived(conn: psycopg.Connection, day: dt.date, now: dt.datetime) -> bool:
@@ -134,8 +137,13 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
             clock.now(),
         ),
     ).fetchone()[0]
-    l1.store_scores(conn, run_id, checks, clock.now())
     conn.commit()
+    if deps.scores_dsn:
+        with psycopg.connect(deps.scores_dsn) as ec:
+            l1.store_scores(ec, run_id, checks, clock.now())
+    else:
+        l1.store_scores(conn, run_id, checks, clock.now())
+        conn.commit()
     try:
         tag = "[SIM] " if ctx.mode == "simulated" else ""
         posted = _post_with_retry(ctx, deps, parts, f"{tag}Report {day} · run {run_id}")

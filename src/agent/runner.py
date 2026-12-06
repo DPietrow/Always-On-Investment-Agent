@@ -1,0 +1,210 @@
+"""Production job dispatcher: ``agent run <job>`` (what each Task Scheduler task executes).
+
+Each job connects as its own least-privilege role, re-checks its day rule (trading days,
+contribution windows) unless forced, runs under ``run_job`` (advisory lock + job_runs log), and
+marks today's schedule slot. Jobs whose phase isn't built yet run their stub (logged no-op).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import psycopg
+
+from agent import db
+from agent.clock import Clock, SystemClock
+from agent.jobs import REGISTRY, JobContext, run_job
+from agent.schedule import checks, slots
+from agent.schedule.jobs import JOBS, JobSpec
+
+MORNING_SOURCES = ("fred", "finnhub")
+EVENING_SOURCES = ("sec-tickers", "tiingo-prices", "edgar", "finnhub", "roic")
+NEWSLETTER_SOURCES = ("gmail",)
+LOG_ROLE = {  # connection role for each job's run_job log (and its main work)
+    "maintenance": "scheduler",
+    "backup-offsite": "scheduler",
+    "recover": "scheduler",
+    "ingest-morning": "ingest_writer",
+    "ingest-evening": "ingest_writer",
+    "newsletter-poll": "ingest_writer",
+    "report": "agent_reader",
+    "missing-report-check": "agent_reader",
+    "memory-consolidate": "agent_reader",
+    "buy-candidates": "agent_reader",
+    "sync-portfolio": "broker_sync",
+    "cash-check": "broker_sync",
+    "judge-weekly": "evaluator",
+    "calibrate-monthly": "evaluator",
+}
+
+
+@dataclass
+class Runtime:
+    """Everything a handler needs; tests swap in fakes."""
+
+    cfg: object
+    target: str
+    clock: Clock
+    dsn: Callable[[str], str]  # role -> DSN
+    outbox_factory: Callable[[], object] | None = None
+    extra: dict = field(default_factory=dict)
+
+    def outbox(self):
+        if "outbox" not in self.extra:
+            from agent.outbox import discord_outbox
+
+            factory = self.outbox_factory or (lambda: discord_outbox(self.cfg))
+            self.extra["outbox"] = factory()
+        return self.extra["outbox"]
+
+
+def spec_for(name: str) -> JobSpec | None:
+    return next((s for s in JOBS if s.name == name), None)
+
+
+def due_today(name: str, now: dt.datetime) -> list[JobSpec]:
+    return [s for s in JOBS if s.name == name and s.runs_on(now.date())]
+
+
+# --------------------------------------------------------------------------------- handlers
+
+
+def _pipeline(rt: Runtime, ctx: JobContext, sources: tuple[str, ...]) -> str | None:
+    from agent.inbox.cluster import cluster_documents
+    from agent.inbox.embed import Embedder
+    from agent.inbox.index import index_documents
+    from agent.inbox.signals import compute_all
+    from agent.inbox.sources import IngestStats, ingest
+    from agent.inbox.sources.registry import build
+    from agent.inbox.tagging import LLMResolver, Universe
+    from agent.llm import AnthropicLLM
+
+    failed = []
+    for name in sources:
+        try:
+            src = build(name, rt.cfg, rt.clock)
+        except Exception as e:
+            failed.append(f"{name}: {type(e).__name__}")
+            continue
+        res = ingest(src, JobContext(ctx.conn, rt.clock, ctx.mode), IngestStats())
+        if res.status == "failed":
+            failed.append(f"{name}: {res.error}")
+    uni = Universe.from_db(ctx.conn, prior=rt.cfg.universe.tickers)
+    resolver = LLMResolver(AnthropicLLM(), ctx.conn, rt.clock)
+    index_documents(ctx.conn, Embedder(), uni, resolver, limit=2000)
+    cluster_documents(ctx.conn)
+    compute_all(ctx.conn, rt.cfg.universe.tickers, rt.clock.now())
+    ctx.conn.commit()
+    if failed:
+        raise RuntimeError("sources failed: " + "; ".join(failed))
+    return None
+
+
+def _maintenance(rt: Runtime, ctx: JobContext) -> None:
+    from agent import backup
+
+    slots.generate_slots(ctx.conn, rt.clock.today())
+    ctx.conn.commit()
+    backup.nightly(rt.dsn("backup"), rt.cfg.backup_dir("local"), rt.clock)
+
+
+def _offsite(rt: Runtime, ctx: JobContext) -> None:
+    from agent import backup
+    from agent.secrets import get_secret
+
+    backup.offsite(
+        rt.cfg.backup_dir("local"), rt.cfg.backup_dir("offsite"), get_secret("backup-key")
+    )
+
+
+def _report(rt: Runtime, ctx: JobContext) -> None:
+    from agent.generate.report_job import ReportDeps, run_report
+    from agent.inbox.embed import Embedder
+    from agent.llm import AnthropicLLM, LLMClient
+
+    llm = LLMClient(AnthropicLLM(), "report", False, rt.cfg.llm.monthly_budget_usd)
+    deps = ReportDeps(rt.cfg, Embedder(), llm, rt.outbox(), scores_dsn=rt.dsn("evaluator"))
+    ctx.extra["run_id"] = run_report(ctx, deps)
+
+
+def _missing_report(rt: Runtime, ctx: JobContext) -> None:
+    alert = checks.missing_report_alert(ctx.conn, rt.clock.now())
+    if alert:
+        rt.outbox().post("log", alert)
+
+
+def _recover(rt: Runtime, ctx: JobContext) -> None:
+    from agent.schedule import recover
+
+    def ready() -> bool:
+        with psycopg.connect(rt.dsn("scheduler"), connect_timeout=5) as c:
+            return c.execute("SELECT 1").fetchone() is not None
+
+    if not recover.wait_ready(ready, rt.clock, dt.timedelta(minutes=10)):
+        raise RuntimeError("database not reachable after 10 minutes")
+    with (
+        psycopg.connect(rt.dsn("agent_reader")) as reader,
+        psycopg.connect(rt.dsn("evaluator")) as evaluator,
+    ):
+        out = recover.recover(
+            ctx.conn,
+            rt.clock,
+            lambda job: dispatch(job, rt, force=True, mark=False),
+            lambda text: rt.outbox().post("daily_report", text),
+            reader,
+            evaluator,
+        )
+    ctx.extra["recover"] = out
+
+
+HANDLERS: dict[str, Callable[[Runtime, JobContext], object]] = {
+    "maintenance": _maintenance,
+    "backup-offsite": _offsite,
+    "ingest-morning": lambda rt, ctx: _pipeline(rt, ctx, MORNING_SOURCES),
+    "ingest-evening": lambda rt, ctx: _pipeline(rt, ctx, EVENING_SOURCES),
+    "newsletter-poll": lambda rt, ctx: _pipeline(rt, ctx, NEWSLETTER_SOURCES),
+    "report": _report,
+    "missing-report-check": _missing_report,
+    "recover": _recover,
+}
+
+
+# --------------------------------------------------------------------------------- dispatch
+
+
+def dispatch(name: str, rt: Runtime, force: bool = False, mark: bool = True) -> str:
+    """Run job ``name`` now. Returns the job status ('success', 'failed', 'skipped', or
+    'not-due' when its day rule says it doesn't run today)."""
+    import agent.jobs.stubs  # noqa: F401 - stubs for jobs of later phases
+
+    if name != "recover" and spec_for(name) is None:
+        raise KeyError(f"unknown job {name!r}")
+    now = rt.clock.now()
+    todays = due_today(name, now)
+    if name != "recover" and not force and not todays:
+        return "not-due"
+    role = LOG_ROLE.get(name, "agent_reader")
+    with psycopg.connect(rt.dsn(role)) as conn:
+        ctx = JobContext(conn, rt.clock, "live")
+        handler = HANDLERS.get(name)
+        fn = (lambda c: handler(rt, c)) if handler else REGISTRY[name]
+        result = run_job(name, ctx, {name: fn})
+    if mark and todays:
+        with psycopg.connect(rt.dsn("scheduler")) as sc:
+            for spec in todays:
+                due = spec.due_at(now.date())
+                if due is not None and due <= now:
+                    status = "done" if result.status == "success" else "missed"
+                    slots.mark(sc, name, due, status, rt.clock.now())
+            sc.commit()
+    return result.status
+
+
+def live_runtime() -> Runtime:
+    from agent.config import load_config
+
+    cfg = load_config()
+    target = "live"  # the live database; Discord posts follow cfg.environment (test channels)
+    return Runtime(cfg, target, SystemClock(), lambda role: db.role_dsn(role, target, cfg))

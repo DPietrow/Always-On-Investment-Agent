@@ -216,3 +216,20 @@ def test_default_verifier_is_layer1(conn):
 
 def test_generator_error_type():
     assert issubclass(GeneratorError, RuntimeError)
+
+
+def test_production_roles_reader_job_evaluator_scores(conn, role_dsn):
+    """As scheduled: the job runs as agent_reader; L1 scores go through the evaluator role."""
+    _newsletter(conn, at_et(DAY, 8, 15))
+    deps = _deps()
+    deps.scores_dsn = role_dsn("evaluator")
+    with psycopg.connect(role_dsn("agent_reader")) as reader:
+        assert _run(reader, SimClock(at_et(DAY, 8, 30)), deps).status == "success"
+    n = conn.execute("SELECT count(*) FROM agent.verifier_scores").fetchone()[0]
+    assert n >= 6
+    # ...and the reader really can't write them
+    with (
+        psycopg.connect(role_dsn("agent_reader")) as reader,
+        pytest.raises(psycopg.errors.InsufficientPrivilege),
+    ):
+        reader.execute("DELETE FROM agent.verifier_scores")
