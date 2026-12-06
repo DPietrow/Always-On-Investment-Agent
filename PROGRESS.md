@@ -3,9 +3,9 @@
 The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append-only log at the bottom.
 
 ## Current state
-- **Phase:** 0 (branch `build/phase-0`)
-- **Current task:** P0.2 Secret hygiene and CI (next)
-- **Last green commit:** phase 0: c8e345f (P0.1)
+- **Phase:** 1 (branch `build/phase-1`)
+- **Current task:** P1.1 Source framework and raw store
+- **Last green commit:** phase 0: a49178d (tag `phase-0-complete`, merged to main locally)
 
 ## Autonomous run authorization (owner, 2026-12-06 00:50 ET; expires 2026-12-06 08:50 ET)
 - Push at will while the GitHub repo stays private (allow rules cover `git push [-u] origin build/*`; run pushes as bare commands). May go beyond Phase 0.
@@ -69,3 +69,4 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - PASS setup idempotent
   - PASS fresh-clone setup + tests
   - MANUAL CI green on GitHub: private repo: confirm the latest build/phase-* run in GitHub Actions (builder checks it in the browser and records the result in PROGRESS.md)
+- 2026-12-06 CI: run #3 failed (Linux didn't expand `%USERPROFILE%` in backup paths; fixed in code); **run #4 green on a49178d** (lint, test with pgvector service, gitleaks full history), confirmed in the browser. Phase 0 exit: all checks pass. The clean-Windows-user check was approximated with a fresh clone plus tests (a real clean user needs admin rights and owner consent); the owner may run `scripts/windows/setup.ps1` under a new user later. **Phase 0 complete.**
