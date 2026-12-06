@@ -50,6 +50,7 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 | Phase | Spend (USD) |
 |---|---|
 | 0 | 0.00 (H4 key test ~$0.000003) |
+| 1 | ~0.0001 so far (tagger live check) |
 
 ## Log
 - 2026-12-05 P0.1 started.

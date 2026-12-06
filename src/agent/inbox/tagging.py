@@ -1,0 +1,410 @@
+"""Ticker tagging (P1.8): rules first, the LLM only for ambiguous mentions.
+
+Strong (rule-only) evidence:
+* cashtags ``$NVDA``; exchange notation ``(NASDAQ: NVDA)`` / ``NYSE:VST``;
+* ``(NVDA)`` right after a company name;
+* a bare ticker of 3+ letters that is on the watchlist and not a common word/acronym;
+* a company's full normalised name ("Vistra", "NVIDIA", "Constellation Energy").
+
+Ambiguous evidence (sent to the resolver, cached by text hash): bare tickers that are common
+words or acronyms, short or unknown-prior tickers, names that are ordinary words ("Target",
+"Visa"), and name fragments shared by several companies ("Constellation").
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Protocol
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from agent.clock import Clock
+from agent.llm import LLM, Prompt, load_prompt
+
+SUFFIXES = {
+    "inc",
+    "incorporated",
+    "corp",
+    "corporation",
+    "co",
+    "company",
+    "ltd",
+    "limited",
+    "plc",
+    "holdings",
+    "holding",
+    "group",
+    "sa",
+    "nv",
+    "ag",
+    "se",
+    "lp",
+    "llc",
+    "the",
+    "class",
+    "a",
+    "b",
+    "c",
+    "adr",
+    "ads",
+    "de",
+    "new",
+    "com",
+    "trust",
+    "etf",
+}
+# Tickers that are everyday words or finance acronyms: never tagged by rule alone.
+COMMON_WORDS = {
+    "A",
+    "AI",
+    "ALL",
+    "AN",
+    "ANY",
+    "ARE",
+    "AT",
+    "BE",
+    "BIG",
+    "BOX",
+    "CAN",
+    "CAR",
+    "CAT",
+    "CEO",
+    "CFO",
+    "CPI",
+    "DAY",
+    "DOW",
+    "EAT",
+    "EPS",
+    "ETF",
+    "EU",
+    "EV",
+    "FED",
+    "FOR",
+    "FUN",
+    "GDP",
+    "GO",
+    "HAS",
+    "HE",
+    "HOT",
+    "IPO",
+    "IT",
+    "KEY",
+    "LOW",
+    "MAN",
+    "NEW",
+    "NOW",
+    "OK",
+    "ON",
+    "ONE",
+    "OUT",
+    "PAY",
+    "PE",
+    "PLAY",
+    "Q",
+    "REAL",
+    "ROI",
+    "SAFE",
+    "SEE",
+    "SO",
+    "TECH",
+    "TOP",
+    "TRUE",
+    "TWO",
+    "UK",
+    "UP",
+    "US",
+    "USA",
+    "WELL",
+    "WORK",
+    "YOU",
+    "AM",
+    "PM",
+    "ET",
+    "GM",
+    "IR",
+    "SEC",
+    "NYSE",
+    "LLC",
+    "INC",
+    "FY",
+    "YOY",
+    "QOQ",
+    "EBIT",
+    "ARR",
+    "TAM",
+    "API",
+    "MAY",
+}
+# Company names that are also ordinary words or too generic to trust without context.
+AMBIGUOUS_NAMES = {
+    "target",
+    "visa",
+    "block",
+    "snap",
+    "match",
+    "gap",
+    "compass",
+    "square",
+    "shell",
+    "delta",
+    "ball",
+    "coherent",
+    "progressive",
+    "unity",
+    "mosaic",
+    "carnival",
+    "equity",
+    "general",
+    "american",
+    "united",
+    "first",
+    "national",
+    "global",
+    "international",
+    "the",
+    "best",
+    "southern",
+    "dominion",
+    "public",
+    "progress",
+    "energy",
+    "power",
+    "health",
+    "trade",
+    "focus",
+    "amazon",  # (river / company) - resolved by context
+}
+CASHTAG = re.compile(r"\$([A-Z]{1,5}(?:\.[A-Z])?)\b")
+EXCHANGE = re.compile(
+    r"\b(?:NYSE(?:\s?American)?|NASDAQ|Nasdaq|AMEX|NYSEARCA|Cboe)\s*:\s*([A-Z]{1,5}(?:\.[A-Z])?)\b"
+)
+PAREN = re.compile(r"([A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,4})\s+\(([A-Z]{1,5})\)")
+BARE = re.compile(r"(?<![\w$])([A-Z]{2,5})(?![\w])")
+CAPITALISED_RUN = re.compile(r"\b[A-Z][A-Za-z0-9&.'-]*(?:\s+[A-Z][A-Za-z0-9&.'-]*)*")
+STRONG, AMBIGUOUS = "strong", "ambiguous"
+
+
+def normalize_name(name: str) -> str:
+    words = re.sub(r"[^\w&\s]", " ", name.lower()).split()
+    while words and words[-1] in SUFFIXES:
+        words.pop()
+    while words and words[0] == "the":
+        words.pop(0)
+    return " ".join(words)
+
+
+@dataclass(frozen=True)
+class Mention:
+    ticker: str
+    method: str  # cashtag | exchange | paren | bare | name | llm
+    surface: str
+
+
+@dataclass
+class Candidate:
+    surface: str
+    tickers: set[str]
+
+
+@dataclass
+class TagResult:
+    mentions: list[Mention] = field(default_factory=list)
+    ambiguous: list[Candidate] = field(default_factory=list)
+
+    @property
+    def tickers(self) -> set[str]:
+        return {m.ticker for m in self.mentions}
+
+
+class Universe:
+    def __init__(self, securities: Iterable[tuple[str, str]], prior: Iterable[str] = ()) -> None:
+        self.tickers: set[str] = set()
+        self.full_names: dict[str, set[str]] = {}
+        self.first_words: dict[str, set[str]] = {}
+        for ticker, name in securities:
+            self.tickers.add(ticker)
+            norm = normalize_name(name)
+            if not norm:
+                continue
+            self.full_names.setdefault(norm, set()).add(ticker)
+            first = norm.split()[0]
+            if len(first) >= 4:
+                self.first_words.setdefault(first, set()).add(ticker)
+        self.prior = set(prior)
+        self.max_words = max((len(n.split()) for n in self.full_names), default=1)
+
+    @classmethod
+    def from_db(cls, conn: psycopg.Connection, prior: Iterable[str] = ()) -> Universe:
+        return cls(conn.execute("SELECT ticker, name FROM core.securities").fetchall(), prior)
+
+
+def tag_rules(text: str, uni: Universe) -> TagResult:
+    found: dict[str, Mention] = {}
+    ambiguous: dict[str, Candidate] = {}
+
+    def strong(ticker: str, method: str, surface: str) -> None:
+        if ticker in uni.tickers:
+            found.setdefault(ticker, Mention(ticker, method, surface))
+
+    for m in CASHTAG.finditer(text):
+        strong(m[1], "cashtag", m[0])
+    for m in EXCHANGE.finditer(text):
+        strong(m[1], "exchange", m[0])
+    for m in PAREN.finditer(text):
+        if m[2] in uni.tickers and m[2] not in COMMON_WORDS:
+            strong(m[2], "paren", m[0])
+    for m in BARE.finditer(text):
+        t = m[1]
+        if t not in uni.tickers or t in found:
+            continue
+        if len(t) >= 3 and t in uni.prior and t not in COMMON_WORDS:
+            strong(t, "bare", t)
+        else:
+            ambiguous.setdefault(t, Candidate(t, {t}))
+    for run in CAPITALISED_RUN.finditer(text):
+        words = run[0].split()
+        _match_names(words, uni, found, ambiguous)
+
+    for t in list(ambiguous):
+        if ambiguous[t].tickers <= set(found):
+            del ambiguous[t]
+    return TagResult(sorted(found.values(), key=lambda x: x.ticker), list(ambiguous.values()))
+
+
+def _match_names(words, uni, found, ambiguous) -> None:
+    i = 0
+    while i < len(words):
+        matched = False
+        for n in range(min(uni.max_words, len(words) - i), 0, -1):
+            surface = " ".join(words[i : i + n])
+            norm = normalize_name(surface)
+            tickers = uni.full_names.get(norm)
+            if not tickers or not norm:
+                continue
+            if len(tickers) == 1 and norm not in AMBIGUOUS_NAMES and len(norm) >= 3:
+                t = next(iter(tickers))
+                found.setdefault(t, Mention(t, "name", surface))
+            else:
+                ambiguous.setdefault(norm, Candidate(surface, set(tickers)))
+            i += n
+            matched = True
+            break
+        if not matched:
+            first = normalize_name(words[i])
+            options = uni.first_words.get(first)
+            if options and first not in SUFFIXES and len(first) >= 5:
+                if len(options) == 1 and first not in AMBIGUOUS_NAMES:
+                    t = next(iter(options))
+                    found.setdefault(t, Mention(t, "name", words[i]))
+                elif len(options) <= 5:
+                    ambiguous.setdefault(first, Candidate(words[i], set(options)))
+            i += 1
+
+
+# ------------------------------------------------------------------ ambiguity resolution
+
+
+class Resolver(Protocol):
+    def resolve(self, snippet: str, candidates: list[Candidate]) -> set[str]: ...
+
+
+class LLMResolver:
+    """Haiku decides ambiguous mentions; answers are cached in text.tag_cache by hash."""
+
+    def __init__(
+        self,
+        llm: LLM,
+        conn: psycopg.Connection,
+        clock: Clock,
+        max_calls: int = 200,
+        prompt: Prompt | None = None,
+    ) -> None:
+        self.llm, self.conn, self.clock = llm, conn, clock
+        self.prompt = prompt or load_prompt("tagger")
+        self.max_calls = max_calls
+        self.calls = 0
+        self.tokens_in = self.tokens_out = 0
+        self.cost_usd = 0.0
+
+    def resolve(self, snippet: str, candidates: list[Candidate]) -> set[str]:
+        if not candidates:
+            return set()
+        payload = {
+            "text": snippet,
+            "candidates": [
+                {"surface": c.surface, "tickers": sorted(c.tickers)} for c in candidates
+            ],
+        }
+        key = hashlib.sha256(
+            json.dumps({**payload, "v": self.prompt.version}, sort_keys=True).encode()
+        ).hexdigest()
+        row = self.conn.execute(
+            "SELECT result FROM text.tag_cache WHERE text_hash = %s", (key,)
+        ).fetchone()
+        if row:
+            return set(row[0].get("confirmed", []))
+        if self.calls >= self.max_calls:
+            return set()  # budget for this run used up: stay conservative (no tag)
+        self.calls += 1
+        user = (
+            "<document>\n"
+            + snippet[:6000]
+            + "\n</document>\n\nCandidates:\n"
+            + "\n".join(f'- "{c.surface}": {", ".join(sorted(c.tickers))}' for c in candidates)
+        )
+        out = self.llm.complete(self.prompt, user, max_tokens=300)
+        self.tokens_in += out.tokens_in
+        self.tokens_out += out.tokens_out
+        self.cost_usd += out.cost_usd
+        allowed = set().union(*(c.tickers for c in candidates))
+        confirmed = sorted(parse_confirmed(out.text) & allowed)
+        self.conn.execute(
+            "INSERT INTO text.tag_cache (text_hash, model, prompt_version, result, created_at)"
+            " VALUES (%s, %s, %s, %s, %s) ON CONFLICT (text_hash) DO NOTHING",
+            (
+                key,
+                out.model,
+                self.prompt.version,
+                Jsonb({"confirmed": confirmed}),
+                self.clock.now(),
+            ),
+        )
+        return set(confirmed)
+
+
+def parse_confirmed(text: str) -> set[str]:
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        return set()
+    try:
+        data = json.loads(m[0])
+    except ValueError:
+        return set()
+    tickers = data.get("confirmed", []) if isinstance(data, dict) else []
+    return {t for t in tickers if isinstance(t, str) and re.fullmatch(r"[A-Z.\-]{1,6}", t)}
+
+
+def tag_text(text: str, uni: Universe, resolver: Resolver | None) -> TagResult:
+    result = tag_rules(text, uni)
+    if result.ambiguous and resolver is not None:
+        for t in sorted(resolver.resolve(text, result.ambiguous) - result.tickers):
+            result.mentions.append(Mention(t, "llm", t))
+    return result
+
+
+RELEVANCE = {"cashtag": 1.0, "exchange": 1.0, "paren": 1.0, "name": 0.9, "bare": 0.8, "llm": 0.7}
+
+
+def store_tags(conn: psycopg.Connection, doc_id: int, result: TagResult) -> None:
+    for m in result.mentions:
+        conn.execute(
+            "INSERT INTO text.doc_tickers (doc_id, ticker, relevance) VALUES (%s, %s, %s)"
+            " ON CONFLICT (doc_id, ticker) DO UPDATE SET relevance ="
+            " greatest(text.doc_tickers.relevance, EXCLUDED.relevance)",
+            (doc_id, m.ticker, RELEVANCE[m.method]),
+        )

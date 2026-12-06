@@ -30,6 +30,7 @@ EXPECTED = {
     "trust_tier cluster_id",
     "text.doc_tickers": "doc_id ticker relevance",
     "text.chunks": "chunk_id doc_id seq section speaker header body tsv embedding embed_model",
+    "text.tag_cache": "text_hash model prompt_version result created_at",
     "agent.signals": "signal_id ticker signal_type value as_of available_at evidence_ids",
     "agent.runs": "run_id job_name run_date mode prompt_version model packet_hash report_text "
     "tokens_in tokens_out cost_usd created_at",
