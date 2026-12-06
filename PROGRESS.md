@@ -41,4 +41,5 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 
 ## Log
 - 2026-12-05 P0.1 started.
+- 2026-12-05 Gate work: owner confirmed H1 repo is private. Installed gitleaks 8.30.1, Ollama 0.40.21, PowerShell 7.7.0 (winget, user scope). Pulling `qwen3-embedding:0.6b` (long-running).
 - 2026-12-05 P0.1 done (c8e345f): uv sync, ruff check, ruff format --check, pytest (2 passed) all green. Added .gitattributes (LF; CRLF for .ps1/.xml) for consistent line endings with Linux CI.
