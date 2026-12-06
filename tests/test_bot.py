@@ -141,6 +141,30 @@ def test_proposal_then_owner_check_confirms(setup):
         assert c.execute("SELECT status FROM agent.memory_items").fetchone()[0] == "active"
 
 
+def test_retirement_needs_owner_check(setup):
+    reader, _, owner = setup
+    sent = Sent()
+    bot = core(reader, Model(propose(), text("Noted.")), sent)
+    bot.on_message(msg(20, content="Exclude defense stocks"))
+    bot.on_reaction(Reaction(str(sent.n), "✅", OWNER))
+    with psycopg.connect(owner) as c:
+        item = c.execute("SELECT item_id FROM agent.memory_items").fetchone()[0]
+    retire_turn = NS(
+        stop_reason="tool_use",
+        usage=USAGE,
+        model="claude-sonnet-5-5",
+        content=[NS(type="tool_use", id="t2", name="propose_retirement", input={"item_id": item})],
+    )
+    bot.llm.backend.turns += [retire_turn, text("Asked you to confirm.")]
+    bot.on_message(msg(21, content="Drop my defense rule"))
+    assert "[retire #" in sent.items[-1][1]
+    with psycopg.connect(owner) as c:
+        assert c.execute("SELECT status FROM agent.memory_items").fetchone()[0] == "active"
+    assert bot.on_reaction(Reaction(str(sent.n), "✅", OWNER)) == "retired"
+    with psycopg.connect(owner) as c:
+        assert c.execute("SELECT status FROM agent.memory_items").fetchone()[0] == "retired"
+
+
 def test_thumbs_on_report_records_label(setup):
     reader, run_id, owner = setup
     bot = core(reader, Model(), Sent())

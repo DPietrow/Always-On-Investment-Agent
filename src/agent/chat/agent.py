@@ -18,6 +18,7 @@ from agent.chat.tools import SCHEMAS, ToolContext, ToolError, call_tool
 from agent.llm import LLMClient, Prompt, load_prompt
 
 MAX_TURNS = 6
+WRITE_NAMES = {"propose_memory", "record_feedback", "propose_retirement", "list_memory"}
 
 WRITE_SCHEMAS = [
     {
@@ -49,6 +50,22 @@ WRITE_SCHEMAS = [
         },
     },
     {
+        "name": "propose_retirement",
+        "description": "Ask the owner to retire an active memory item (item_id from "
+        "list_memory). Takes effect only after the owner reacts ✅; history is kept.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"item_id": {"type": "integer"}},
+            "required": ["item_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "list_memory",
+        "description": "List the owner's active memory items with their ids.",
+        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
         "name": "record_feedback",
         "description": "Record the owner's feedback on a report run.",
         "input_schema": {
@@ -70,6 +87,7 @@ class Reply:
     text: str
     proposals: list[tuple[int, Proposal]] = field(default_factory=list)
     tools_used: list[str] = field(default_factory=list)
+    retirements: list[tuple[int, str]] = field(default_factory=list)
 
 
 def _block_text(blocks) -> str:
@@ -118,6 +136,15 @@ def _write_tool(
         writer.commit()
         reply.proposals.append((item_id, p))
         return json.dumps({"proposed_item_id": item_id, "status": "proposed (awaiting ✅)"})
+    if name == "list_memory":
+        return json.dumps(memory.active_items(writer))
+    if name == "propose_retirement":
+        active = {a["item_id"]: a["content"] for a in memory.active_items(writer)}
+        item = args.get("item_id")
+        if item not in active:
+            raise ToolError(f"memory item {item} is not active")
+        reply.retirements.append((item, active[item]))
+        return json.dumps({"retirement_proposed": item, "status": "awaiting ✅"})
     if name == "record_feedback":
         writer.execute(
             "INSERT INTO agent.human_labels (run_id, reaction, note, labeled_at)"
@@ -158,7 +185,7 @@ def respond(
                 continue
             reply.tools_used.append(block.name)
             try:
-                if block.name in ("propose_memory", "record_feedback"):
+                if block.name in WRITE_NAMES:
                     out = _write_tool(
                         writer, block.name, dict(block.input), source_msg_id, tools_ctx.as_of, reply
                     )

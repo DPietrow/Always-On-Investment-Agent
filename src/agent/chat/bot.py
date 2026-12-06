@@ -124,6 +124,15 @@ class BotCore:
                 self.llm, ctx, conn, history, m.content, source_msg_id=msg_id, thread_report=report
             )
             self._say(conn, where, m.channel_id, m.thread_id, run_id, reply.text)
+            for item_id, content in reply.retirements:
+                self._say(
+                    conn,
+                    where,
+                    m.channel_id,
+                    m.thread_id,
+                    run_id,
+                    memory.retire_message(item_id, content),
+                )
             for item_id, p in reply.proposals:
                 self._say(
                     conn,
@@ -154,7 +163,10 @@ class BotCore:
             _, body, run_id = row
             result = None
             item = memory.item_from_message(body)
-            if r.emoji == CONFIRM and item is not None:
+            retire_id = memory.retire_from_message(body)
+            if r.emoji == CONFIRM and retire_id is not None:
+                result = "retired" if memory.retire(conn, retire_id, self.clock.now()) else None
+            elif r.emoji == CONFIRM and item is not None:
                 result = "confirmed" if memory.confirm(conn, item, self.clock.now()) else None
             elif r.emoji in THUMBS and run_id is not None:
                 conn.execute(

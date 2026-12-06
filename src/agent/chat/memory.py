@@ -145,11 +145,24 @@ def proposal_message(item_id: int, p: Proposal) -> str:
 
 
 MEMORY_TAG = re.compile(r"\[memory #(\d+)\]")
+RETIRE_TAG = re.compile(r"\[retire #(\d+)\]")
 
 
 def item_from_message(text: str) -> int | None:
     m = MEMORY_TAG.search(text or "")
     return int(m[1]) if m else None
+
+
+def retire_from_message(text: str) -> int | None:
+    m = RETIRE_TAG.search(text or "")
+    return int(m[1]) if m else None
+
+
+def retire_message(item_id: int, content: str) -> str:
+    return (
+        f'Retire this rule: "{content}"? It stays in the history. React ✅ to confirm. '
+        f"[retire #{item_id}]"
+    )
 
 
 def _session_check(conn: psycopg.Connection) -> None:  # pragma: no cover - documentation
