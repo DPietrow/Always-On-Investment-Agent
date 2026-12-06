@@ -229,3 +229,11 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
     - Prices, filings and news sources and the screen use config tickers + discovery. Transcripts stay on the watchlist; backfills stay exact.
   - Running `agent run ingest-evening --force` live to load the new names (Tiingo 48 req/h -> ~2-3 h; long-running).
 - 2026-12-06 ~13:30 ET: owner's ✅ on proposal #2 landed on the diff part, which the bot didn't track. Fixed: every part is tagged and recorded (96e9772); the bot replays missed ✅ on startup and supersedes proposals made against an older prompt (7d700b3, migration 0021). #2 is superseded (made against v4). gate-e2e now uses its own seeded replay fixture (1e1ea83). Proposal #3 posted (replay PASS, $0.22); it waits for the owner's ✅, then `agent bot --once` processes it.
+- 2026-12-06 ~13:50 ET **H17 done: the full proposal -> replay -> ✅ -> commit cycle completed.** The owner's ✅ on proposal #3 produced commit 9177727 "Approved prompt: generator v6 (proposal #3)" on local branch `prompts/approved` (not pushed; the owner pushes).
+  - Bugs found on the way, all fixed:
+    - The bot used agent_test while environment=test, so ✅ targets weren't found; it now uses the live DB like the jobs.
+    - The gate commit failed when gitleaks wasn't on PATH; it now uses the full Windows PATH.
+    - A failed commit is retried on the next ✅.
+    - The bot hung printing ✅ on a cp1252 console; the CLI now writes UTF-8 with replacement.
+    - Replayed no-op ✅ are silent.
+  - Note: proposal #3's prompt (generator v6) was approved on the TEST fixture. It lives only on `prompts/approved`; the build branches keep v5.

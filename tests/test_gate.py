@@ -239,3 +239,31 @@ def test_failed_commit_is_retried_on_next_check(
     assert bot.on_reaction(Reaction("9401", "✅", OWNER)) == "approved"  # retried
     assert "committed locally" in sent[-1] and gate.committed(repo, pid)
     assert bot.on_reaction(Reaction("9401", "✅", OWNER)) == "not approved"  # done: no repeat
+
+
+@pytest.mark.db
+def test_replayed_check_on_decided_proposal_is_silent(migrated_dsn, reader_dsn, repo, tmp_path):
+    with psycopg.connect(migrated_dsn) as c:
+        c.execute("TRUNCATE agent.change_proposals, agent.messages CASCADE")
+        pid = _proposal(c, BLOCK)  # rejected by the replay
+        c.execute(
+            "INSERT INTO agent.messages (discord_id, channel_id, author, body, sent_at)"
+            " VALUES ('9601', '100000000000000023', 'agent', %s, %s)",
+            (f"[proposal #{pid}]", NOW),
+        )
+        c.commit()
+    sent = []
+    bot = BotCore(
+        OWNER,
+        reader_dsn,
+        LLMClient(None, "chat", True, 45.0),
+        SimClock(NOW),
+        lambda where, text: sent.append(text) or "9602",
+        None,
+        gate_repo=repo,
+        gate_worktree=tmp_path / "wt",
+    )
+    assert bot.on_reaction(Reaction("9601", "✅", OWNER), replay=True) == "not approved"
+    assert sent == []  # startup catch-up doesn't repeat "can't be approved"
+    bot.on_reaction(Reaction("9601", "✅", OWNER))
+    assert "can't be approved" in sent[-1]  # a live ✅ still gets an answer

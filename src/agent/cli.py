@@ -873,7 +873,19 @@ def _cmd_secrets(args: argparse.Namespace) -> int:
     return 2
 
 
+def _utf8_console() -> None:
+    """Console output must never crash a job: on a cp1252 console (bare shells, Task
+    Scheduler) printing ✅ raised UnicodeEncodeError inside the bot's startup and hung it."""
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_console()
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command is None:

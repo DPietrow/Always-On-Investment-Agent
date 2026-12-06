@@ -175,7 +175,9 @@ class BotCore:
             sent = self.send(where, sanitize(chunk))
             self._store(conn, sent, channel_id, thread_id, run_id, "agent", chunk, self.clock.now())
 
-    def on_reaction(self, r: Reaction) -> str | None:
+    def on_reaction(self, r: Reaction, replay: bool = False) -> str | None:
+        """``replay``: a ✅ seen again during startup catch-up; outcomes that change nothing
+        (already decided) are not announced again."""
         if r.user_id != self.owner_id:
             return None
         with psycopg.connect(self.reader_dsn) as conn:
@@ -198,7 +200,9 @@ class BotCore:
                     "SELECT channel_id, thread_id FROM agent.messages WHERE discord_id = %s",
                     (r.message_id,),
                 ).fetchone()
-                self._say(conn, row[1] or row[0], row[0], row[1], None, reply)
+                unchanged = reply.endswith("(already decided, or it didn't pass the replay).")
+                if not (replay and unchanged):
+                    self._say(conn, row[1] or row[0], row[0], row[1], None, reply)
                 result = "approved" if reply.startswith("✅") else "not approved"
             elif r.emoji == CONFIRM and retire_id is not None:
                 result = "retired" if memory.retire(conn, retire_id, self.clock.now()) else None
@@ -315,7 +319,9 @@ def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) 
                     async for user in react.users():
                         if str(user.id) == core.owner_id:
                             res = await asyncio.to_thread(
-                                core.on_reaction, Reaction(str(msg.id), CONFIRM, str(user.id))
+                                core.on_reaction,
+                                Reaction(str(msg.id), CONFIRM, str(user.id)),
+                                True,
                             )
                             if res:
                                 done.append(res)
