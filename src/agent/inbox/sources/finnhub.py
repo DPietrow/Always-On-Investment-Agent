@@ -60,11 +60,24 @@ class FinnhubSource:
     ) -> None:
         self.tickers, self.token, self.http = list(tickers), token, http
         self.start, self.end = start, end
+        self.skipped: list[str] = []
 
     def _get(self, path: str, **params):
         return self.http.get_json(
             f"{BASE}{path}", params=params, headers={"X-Finnhub-Token": self.token}
         )
+
+    def _try_get(self, path: str, ticker: str, **params):
+        """Like _get, but a per-symbol 403/404 (free tier has no access, e.g. mutual funds or
+        some ETFs) is recorded as skipped instead of failing the whole run."""
+        try:
+            return self._get(path, symbol=ticker, **params)
+        except SourceError as e:
+            if e.status in (403, 404):
+                self.skipped.append(f"{ticker}{path}")
+                log.warning("finnhub.no_access", ticker=ticker, path=path, status=e.status)
+                return None
+            raise
 
     def fetch(self, since: str | None, clock: Clock) -> Iterator[Payload]:
         today = self.end or clock.today()
@@ -88,9 +101,11 @@ class FinnhubSource:
     # --- helpers -------------------------------------------------------------------------
 
     def _news(self, t: str, start: dt.date, end: dt.date, meta: dict) -> Iterator[Payload]:
-        items = self._get(
-            "/company-news", symbol=t, **{"from": start.isoformat(), "to": end.isoformat()}
+        items = self._try_get(
+            "/company-news", t, **{"from": start.isoformat(), "to": end.isoformat()}
         )
+        if items is None:
+            return
         if not isinstance(items, list):
             raise SourceError(f"finnhub: company-news for {t} is not a list")
         for item in items:
@@ -111,7 +126,9 @@ class FinnhubSource:
             )
 
     def _snapshot(self, kind, t, path, today, fetched_at, meta, **params) -> Iterator[Payload]:
-        data = self._get(path, symbol=t, **params)
+        data = self._try_get(path, t, **params)
+        if data is None:
+            return
         if kind == "metric":
             if not isinstance(data, dict):
                 raise SourceError(f"finnhub: metric for {t} is not an object")
@@ -130,14 +147,16 @@ class FinnhubSource:
         )
 
     def _calendar(self, t, today, fetched_at, meta) -> Iterator[Payload]:
-        data = self._get(
+        data = self._try_get(
             "/calendar/earnings",
-            symbol=t,
+            t,
             **{
                 "from": (today - CALENDAR_AHEAD).isoformat(),
                 "to": (today + CALENDAR_AHEAD).isoformat(),
             },
         )
+        if data is None:
+            return
         rows = (data or {}).get("earningsCalendar") if isinstance(data, dict) else None
         if rows is None:
             raise SourceError(f"finnhub: earnings calendar for {t} has unexpected shape")

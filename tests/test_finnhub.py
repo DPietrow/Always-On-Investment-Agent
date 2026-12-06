@@ -98,7 +98,16 @@ def _routes(ticker):
 
 def _handler(request):
     assert request.headers["X-Finnhub-Token"] == "test-token"
+    if request.url.params["symbol"] == "FUNDX":  # free tier: no access for this symbol
+        return httpx.Response(403, json={"error": "You don't have access to this resource."})
     return httpx.Response(200, json=_routes(request.url.params["symbol"])[request.url.path])
+
+
+def test_no_access_symbol_is_skipped_not_fatal(ctx):
+    src = _source(ctx, ["FUNDX", "AAA"])
+    assert ingest(src, ctx).status == "success"
+    assert src.skipped and all(s.startswith("FUNDX/") for s in src.skipped)
+    assert ctx.conn.execute("SELECT count(*) FROM text.documents").fetchone()[0] == 2
 
 
 @pytest.fixture
