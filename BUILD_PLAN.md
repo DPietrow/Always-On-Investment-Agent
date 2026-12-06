@@ -85,7 +85,7 @@ These need the owner: accounts, consents, admin rights, labels and approvals. Do
 
 | Gate | Owner does | Builder verifies with |
 |---|---|---|
-| **H1. GitHub repo** | Create the repo, **private for now** (made public at P8.2 after a final history scan). Give the builder push access or plan to push yourself. | `git ls-remote` |
+| **H1. GitHub repo** | Create the repo, **private for now** (made public at P8.3 after a final history scan). Give the builder push access or plan to push yourself. | `git ls-remote` |
 | **H2. Windows prerequisites** | Install Git, Python 3.12, `uv`, PowerShell 7, Ollama; confirm PostgreSQL is running; install **pgvector** for your Postgres version (on Windows this is built with Visual Studio Build Tools and needs an admin prompt) | `uv --version`, `ollama --version`, `psql -c "select version()"`, `CREATE EXTENSION vector` succeeds in a scratch DB |
 | **H3. Postgres admin credential** | Store the Postgres superuser password in Credential Manager under `investment-agent/pg-owner` (the builder creates all other roles and stores their passwords itself) | Connection test |
 | **H4. Anthropic API key** | Create a key for this project only; set a monthly spend limit in the Console; store under `investment-agent/anthropic` | One-token test call |
@@ -107,7 +107,7 @@ These need the owner: accounts, consents, admin rights, labels and approvals. Do
 | **H15. Live conversation smoke test** | Phase 4 (P4.7) | Chat with the bot in the test server through a 10-item script | ~20 min |
 | **H16. Task registration + wake test** | Phase 5 (P5.6, P5.8) | Approve and enter your Windows password when the builder registers scheduled tasks; put the PC to sleep once for the wake test | ~20 min |
 | **H17. Proposal approval smoke test** | Phase 7 (P7.4) | Approve one proposal in the test server's `#proposals` | ~5 min |
-| **H18. Go-live** | Phase 8 (P8.1, P8.2) | Approve switching to the real server; approve making the repo public | ~10 min |
+| **H18. Go-live** | Phase 8 (P8.1, P8.3, P8.4) | Approve switching to the real server; approve making the repo public | ~10 min |
 
 ---
 
@@ -341,9 +341,13 @@ Each task: **Do** (what to build), **Verify** (commands that must pass), **Needs
 
 **P8.1 Switch to the real server**: config environment `live`; channels on the real server; first live report. Needs: H18 (S4).
 
-**P8.2 Public repo**: final gitleaks scan of full history; confirm no real data anywhere in the repo; owner makes the repo public. Needs: H18 (S4).
+**P8.2 README** (owner addition 2026-12-06): update `README.md` on `main` with a brief description of the agent and its capabilities, an estimated monthly cost when run locally (from the `agent.llm_spend` ledger plus optional paid data tiers and power), and install instructions for Windows 11 assuming none of the prerequisite software is installed. Verify: every install step run or checked on this machine; no secrets, real positions or personal data in the text.
 
-**P8.3 Paper trading**: everything runs live. The builder's job ends here; from now on, issues are handled as normal maintenance requests.
+**P8.3 Public repo**: final gitleaks scan of full history; confirm no real data anywhere in the repo; owner makes the repo public. Needs: H18 (S4).
+
+**P8.4 Portfolio website** (owner addition 2026-12-06): feature this agent as **Argus** on the owner's site (`C:\repos\ProjectWebsite`, React + Vite, deployed by Vercel on every push to `main`), replacing the Athena project slot and its constellation star; link to the public repo. Work on a branch; `npm run lint`, `npm run build` and a local preview; the owner reviews before anything reaches `main`. No real positions or performance on the site. Needs: H18 (S4: pushing to the site's `main` publishes it).
+
+**P8.5 Paper trading**: everything runs live. The builder's job ends here; from now on, issues are handled as normal maintenance requests.
 
 ---
 

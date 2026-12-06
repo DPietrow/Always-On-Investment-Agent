@@ -371,3 +371,15 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 ## 2026-12-06 — H12 retrieval: final owner decision
 - Bar: achievable recall@8 >= 0.70 with the re-ranker, fair metric, mean of 3 runs (golden.RECALL_BAR / RECALL_RUNS). Replaces 0.74, which was based on two favourable runs.
 - Next: rerun phase 1 exit (Tiingo hourly limit should have reset), then merge phases 1-7 into main locally and tag.
+- 2026-12-06 18:40 ET `agent verify phase 1`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS fault injection + dedupe + watermark tests
+  - PASS live contract tests
+  - PASS backfill 20+ trading days
+  - PASS zero gaps (prices + daily FRED)
+  - PASS 100% rows have available_at
+  - PASS idempotent rerun adds zero rows
+  - PASS tagging precision >= 0.95
+  - PASS retrieval recall@8 >= 0.70 (mean of 3 runs)
+  - PASS gitleaks full history
