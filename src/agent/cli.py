@@ -69,6 +69,10 @@ def build_parser() -> argparse.ArgumentParser:
     bk.add_argument("--target", choices=["live", "test"], default="live")
     bk.add_argument("--file", help="restore-drill: dump to restore (default: newest offsite)")
 
+    rn = sub.add_parser("run", help="run a scheduled job now (what each scheduled task runs)")
+    rn.add_argument("job", help="job name from the schedule, or 'recover'")
+    rn.add_argument("--force", action="store_true", help="run even if not due today")
+
     tk = sub.add_parser("tasks", help="Task Scheduler definitions (P5.5; no registration)")
     tk.add_argument("what", choices=["list", "export"])
     tk.add_argument("--out", type=Path, help="export: folder for the XML files")
@@ -376,6 +380,14 @@ def _cmd_backup(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_run(args: argparse.Namespace) -> int:
+    from agent import runner
+
+    status = runner.dispatch(args.job, runner.live_runtime(), force=args.force)
+    print(f"{args.job}: {status}")
+    return 0 if status in ("success", "not-due", "skipped") else 1
+
+
 def _cmd_tasks(args: argparse.Namespace) -> int:
     from agent.schedule import tasks
 
@@ -583,6 +595,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "auth": _cmd_auth,
         "bot": _cmd_bot,
         "tasks": _cmd_tasks,
+        "run": _cmd_run,
         "backup": _cmd_backup,
         "index": _cmd_index,
         "eval": _cmd_eval,

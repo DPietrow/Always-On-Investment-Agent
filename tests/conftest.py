@@ -47,3 +47,20 @@ def conn(migrated_dsn: str):
     with psycopg.connect(migrated_dsn) as c:
         yield c
         c.rollback()
+
+
+@pytest.fixture(scope="session")
+def role_dsn(migrated_dsn: str):
+    """``role_dsn(role)`` -> a genuine login for a job role on the test database."""
+    import os
+
+    from psycopg.conninfo import make_conninfo
+
+    def get(role: str) -> str:
+        if os.environ.get("AGENT_TEST_DSN"):  # CI: throwaway container, CI-only passwords
+            with psycopg.connect(migrated_dsn, autocommit=True) as c:
+                c.execute(f"ALTER ROLE {role} WITH PASSWORD 'ci-only-{role}'")
+            return make_conninfo(migrated_dsn, user=role, password=f"ci-only-{role}")
+        return make_conninfo(db.role_dsn(role, "test"), dbname=db.dbname_of(migrated_dsn))
+
+    return get

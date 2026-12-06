@@ -142,7 +142,14 @@ def _needs_owner(conn) -> list[str]:
     return out
 
 
-def build(conn: psycopg.Connection, since: dt.datetime, now: dt.datetime) -> str:
+def build(
+    conn: psycopg.Connection,
+    since: dt.datetime,
+    now: dt.datetime,
+    owner_items: psycopg.Connection | None = None,
+) -> str:
+    """``conn`` reads market data (agent_reader); ``owner_items`` (evaluator in production)
+    counts memory and change proposals waiting for the owner. Defaults to ``conn``."""
     start_day, end_day = since.astimezone(ET).date(), now.astimezone(ET).date()
     days = cal.trading_days(start_day, end_day)
     missed_reports = [d for d in days if d < end_day or now.astimezone(ET).hour >= 12]
@@ -157,7 +164,7 @@ def build(conn: psycopg.Connection, since: dt.datetime, now: dt.datetime) -> str
         ("Positions", _positions(conn, now)),
         ("Watchlist events", _events(conn, since, now)),
         ("Newsletters", _newsletters(conn, since, now)),
-        ("Needs you", _needs_owner(conn)),
+        ("Needs you", _needs_owner(owner_items or conn)),
     ]
     body = [head]
     for title, lines in sections:

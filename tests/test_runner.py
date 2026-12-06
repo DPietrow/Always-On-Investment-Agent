@@ -1,0 +1,85 @@
+"""``agent run <job>``: day rules, per-job roles, slot marking, missing-report alert, recovery."""
+
+import datetime as dt
+from types import SimpleNamespace as NS
+
+import psycopg
+import pytest
+
+from agent import runner
+from agent.clock import SimClock, at_et
+from agent.outbox import FakeDiscord
+from agent.schedule import slots
+
+pytestmark = pytest.mark.db
+FRI, SAT = dt.date(2026, 3, 13), dt.date(2026, 3, 14)
+
+
+@pytest.fixture
+def rt(migrated_dsn, role_dsn, tmp_path):
+    with psycopg.connect(migrated_dsn) as c:
+        c.execute("TRUNCATE agent.schedule_slots, agent.job_runs, agent.away_periods")
+        c.commit()
+    cfg = NS(backup_dir=lambda which: tmp_path / which)
+    fake = FakeDiscord()
+
+    def make(at):
+        return runner.Runtime(cfg, "test", SimClock(at), role_dsn, outbox_factory=lambda: fake)
+
+    make.fake, make.owner = fake, migrated_dsn
+    return make
+
+
+def _job_runs(dsn):
+    with psycopg.connect(dsn) as c:
+        return c.execute(
+            "SELECT job_name, status FROM agent.job_runs ORDER BY job_run_id"
+        ).fetchall()
+
+
+def test_not_due_on_weekend(rt):
+    assert runner.dispatch("missing-report-check", rt(at_et(SAT, 9, 15))) == "not-due"
+    assert _job_runs(rt.owner) == []
+
+
+def test_missing_report_alert_posts_to_log_and_marks_slot(rt):
+    r = rt(at_et(FRI, 9, 15))
+    with psycopg.connect(r.dsn("scheduler")) as sc:
+        slots.generate_slots(sc, FRI, days=1)
+        sc.commit()
+    assert runner.dispatch("missing-report-check", r) == "success"
+    assert rt.fake.posts and rt.fake.posts[0][0] == "log"
+    assert "No daily report for 2026-03-13" in rt.fake.posts[0][1]
+    with psycopg.connect(rt.owner) as c:
+        assert (
+            c.execute(
+                "SELECT status FROM agent.schedule_slots WHERE job_name = 'missing-report-check'"
+            ).fetchone()[0]
+            == "done"
+        )
+
+
+def test_stub_job_runs_under_its_role(rt):
+    assert runner.dispatch("judge-weekly", rt(at_et(SAT, 18)), force=True) == "success"
+    assert _job_runs(rt.owner) == [("judge-weekly", "success")]
+
+
+def test_recover_runs_missed_jobs_and_posts_digest(rt, monkeypatch):
+    ran = []
+    for name in ("ingest-evening", "ingest-morning", "report", "newsletter-poll"):
+        monkeypatch.setitem(runner.HANDLERS, name, lambda r, c, n=name: ran.append(n))
+    r = rt(at_et(FRI, 13, 0))  # back after noon: Thursday's and Friday's reports are folded
+    with psycopg.connect(r.dsn("scheduler")) as sc:
+        slots.generate_slots(sc, FRI - dt.timedelta(days=1), days=2)
+        sc.commit()
+    assert runner.dispatch("recover", r) == "success"
+    assert ran[:2] == ["ingest-evening", "ingest-morning"] and "report" not in ran
+    assert any(ch == "daily_report" and "Welcome back" in t for ch, t in rt.fake.posts)
+    with psycopg.connect(rt.owner) as c:
+        assert (
+            c.execute(
+                "SELECT count(*) FROM agent.schedule_slots WHERE job_name='report'"
+                " AND status='folded'"
+            ).fetchone()[0]
+            == 2
+        )

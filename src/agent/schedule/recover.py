@@ -106,6 +106,7 @@ def recover(
     run: Callable[[str], str],
     post_digest: Callable[[str], None],
     reader: psycopg.Connection | None = None,
+    owner_items: psycopg.Connection | None = None,
 ) -> Outcome:
     """Execute the plan. ``run(job) -> status`` ('success'/'failed'/'skipped' as run_job);
     ``reader`` is the read-only connection used to build the digest (defaults to ``conn``)."""
@@ -126,7 +127,7 @@ def recover(
         out.folded += 1
     conn.commit()
     if p.digest_since is not None:
-        post_digest(digest.build(reader or conn, p.digest_since, clock.now()))
+        post_digest(digest.build(reader or conn, p.digest_since, clock.now(), owner_items))
         out.digest_posted = True
     for name, due in p.open_now:
         status = run(name)
