@@ -151,3 +151,16 @@ def test_feed_labels_need_the_company_named():
     assert feed_tag_relevance("AMZN", "AMAZON COM INC", "Amazon raises prices") == 1.0
     assert feed_tag_relevance("AMZN", "AMAZON COM INC", "Shares of AMZN fell") == 1.0
     assert feed_tag_relevance("T", "AT&T INC.", "AT&T cuts its forecast") == 1.0
+
+
+def test_news_summary_only_mentions_are_passing():
+    from agent.inbox.tagging import MENTION, Universe, feed_tag_relevance, news_demotions, tag_text
+
+    uni = Universe([("NVDA", "NVIDIA CORP"), ("MU", "MICRON TECHNOLOGY INC")], ["NVDA", "MU"])
+    title = "Why Is Micron Stock Falling Friday?"
+    body = title + "\nMicron falls as OpenAI worries, NVIDIA scrutiny weigh on memory stocks."
+    full = tag_text(body, uni, None)
+    assert full.tickers == {"MU", "NVDA"}
+    assert news_demotions(title, full, uni, None) == {"NVDA"}
+    assert feed_tag_relevance("NVDA", "NVIDIA CORP", body, title) == MENTION
+    assert feed_tag_relevance("MU", "MICRON TECHNOLOGY INC", body, title) == 1.0

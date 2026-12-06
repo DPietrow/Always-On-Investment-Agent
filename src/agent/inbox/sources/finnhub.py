@@ -279,5 +279,7 @@ def _feed_relevance(conn: psycopg.Connection, ticker: str, item: dict) -> float:
     from agent.inbox.tagging import feed_tag_relevance
 
     row = conn.execute("SELECT name FROM core.securities WHERE ticker = %s", (ticker,)).fetchone()
-    text = (item.get("headline") or "") + "\n" + (item.get("summary") or "")
-    return feed_tag_relevance(ticker, row[0] if row else None, text)
+    headline = item.get("headline") or ""
+    text = headline + "\n" + (item.get("summary") or "")
+    # headline names it: a tag; summary only: a passing mention; neither: a feed-only link
+    return feed_tag_relevance(ticker, row[0] if row else None, text, headline)

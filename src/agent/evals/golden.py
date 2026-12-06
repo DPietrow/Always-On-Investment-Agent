@@ -115,7 +115,7 @@ def export_tagging_sample(conn, out_dir: Path, n: int = 100, seed: int = 7) -> P
         JOIN text.documents d USING (doc_id)
         JOIN text.chunks c USING (doc_id)
         LEFT JOIN core.securities s ON s.ticker = t.ticker
-        WHERE d.doc_type IN ('newsletter', 'news', 'transcript') AND t.relevance >= 0.5
+        WHERE d.doc_type IN ('newsletter', 'news', 'transcript') AND t.relevance >= 0.8
         GROUP BY d.doc_id, d.doc_type, d.title, t.ticker, t.relevance, s.name
         """
     ).fetchall()
@@ -222,9 +222,9 @@ def write_queries_preview(queries: Sequence[dict]) -> str:
 
 def tagging_rescore(conn, labels: Path) -> dict:
     """The owner's labels applied to the current tags: a labelled (document, ticker) pair is
-    still a tag if its relevance is >= MIN_TAG_RELEVANCE. Precision is measured on the pairs
+    still a tag about the company if its relevance is >= ABOUT. Precision is measured on the pairs
     still tagged; ``lost_correct`` counts correct tags the stricter tagger dropped."""
-    from agent.inbox.tagging import MIN_TAG_RELEVANCE
+    from agent.inbox.tagging import ABOUT
 
     kept_yes = kept_no = lost_yes = removed_no = 0
     with labels.open(encoding="utf-8-sig") as fh:
@@ -236,7 +236,7 @@ def tagging_rescore(conn, labels: Path) -> dict:
                 "SELECT relevance FROM text.doc_tickers WHERE doc_id = %s AND ticker = %s",
                 (int(row["doc_id"]), row["ticker"]),
             ).fetchone()
-            kept = rel is not None and rel[0] is not None and float(rel[0]) >= MIN_TAG_RELEVANCE
+            kept = rel is not None and rel[0] is not None and float(rel[0]) >= ABOUT
             if _yes(mark):
                 kept_yes, lost_yes = kept_yes + kept, lost_yes + (not kept)
             else:

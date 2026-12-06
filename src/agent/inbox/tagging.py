@@ -373,12 +373,16 @@ def _match_names(words, uni, found, ambiguous) -> None:
             matched = True
             break
         if not matched:
-            # Only the first word of a longer name ("Stock" for Stock Yards Bancorp, "Here" for
-            # Here Group) is never enough by itself: the resolver decides from context.
+            # The first word of a followed company's name ("Micron") is a tag when distinctive;
+            # an everyday word ("Stock" for Stock Yards Bancorp) goes to the resolver instead.
             first = normalize_name(words[i])
             options = uni.first_words.get(first)
-            if options and first not in SUFFIXES and len(first) >= 5 and len(options) <= 5:
-                ambiguous.setdefault(first, Candidate(words[i], set(options)))
+            if options and first not in SUFFIXES and len(first) >= 5:
+                if len(options) == 1 and first not in AMBIGUOUS_NAMES:
+                    t = next(iter(options))
+                    found.setdefault(t, Mention(t, "name", words[i]))
+                elif len(options) <= 5:
+                    ambiguous.setdefault(first, Candidate(words[i], set(options)))
             i += 1
 
 
@@ -477,31 +481,59 @@ RELEVANCE = {"cashtag": 1.0, "exchange": 1.0, "paren": 1.0, "name": 0.9, "bare":
 # A news feed's own ticker label whose article never names the company: kept as a weak link,
 # not a tag (search, signals and checks only use tags at MIN_TAG_RELEVANCE or above).
 FEED_ONLY = 0.3
-MIN_TAG_RELEVANCE = 0.5
+MIN_TAG_RELEVANCE = 0.5  # a link search may use (includes passing mentions)
+MENTION = 0.6  # a news item names the company only in its summary, not its headline
+ABOUT = 0.8  # "this document is about the company": checks, re-checks and the H12 metric
 
 
-def feed_tag_relevance(ticker: str, name: str | None, text: str) -> float:
-    """1.0 if the article names the ticker or the company, else FEED_ONLY."""
+def names_company(ticker: str, name: str | None, text: str) -> bool:
     if re.search(rf"(?<![\w$]){re.escape(ticker)}(?![\w])", text):
-        return 1.0
+        return True
     core = normalize_name(name or "")
     if core and len(core) >= 3:
-        words = core.split()
-        pattern = r"\b" + r"\W+".join(re.escape(w) for w in words) + r"\b"
-        if re.search(pattern, normalize_text(text)):
-            return 1.0
+        norm = normalize_text(text)
+        pattern = r"\b" + r"\W+".join(re.escape(w) for w in core.split()) + r"\b"
+        if re.search(pattern, norm):
+            return True
+        first = core.split()[0]  # "Micron" for Micron Technology, as the tagger accepts
+        if len(first) >= 5 and first not in AMBIGUOUS_NAMES and first not in SUFFIXES:
+            return re.search(rf"\b{re.escape(first)}\b", norm) is not None
+    return False
+
+
+def feed_tag_relevance(
+    ticker: str, name: str | None, text: str, headline: str | None = None
+) -> float:
+    """A news feed's ticker label: 1.0 if the headline (or, without a headline, the text) names
+    the company; MENTION if only the summary does; FEED_ONLY if the article never names it."""
+    if headline is not None and names_company(ticker, name, headline):
+        return 1.0
+    if names_company(ticker, name, text):
+        return MENTION if headline is not None else 1.0
     return FEED_ONLY
+
+
+def news_demotions(title: str, full: TagResult, uni: Universe, resolver) -> set[str]:
+    """Tickers a news item names only outside its headline: passing mentions."""
+    head = tag_text(title or "", uni, resolver)
+    return full.tickers - head.tickers
 
 
 def normalize_text(text: str) -> str:
     return re.sub(r"[^a-z0-9&\s]", " ", text.lower())
 
 
-def store_tags(conn: psycopg.Connection, doc_id: int, result: TagResult) -> None:
+def store_tags(
+    conn: psycopg.Connection, doc_id: int, result: TagResult, mentions_only: set[str] = frozenset()
+) -> None:
+    """``mentions_only``: tickers stored as MENTION (named only in passing)."""
     for m in result.mentions:
+        rel = (
+            min(RELEVANCE[m.method], MENTION) if m.ticker in mentions_only else RELEVANCE[m.method]
+        )
         conn.execute(
             "INSERT INTO text.doc_tickers (doc_id, ticker, relevance) VALUES (%s, %s, %s)"
             " ON CONFLICT (doc_id, ticker) DO UPDATE SET relevance ="
             " greatest(text.doc_tickers.relevance, EXCLUDED.relevance)",
-            (doc_id, m.ticker, RELEVANCE[m.method]),
+            (doc_id, m.ticker, rel),
         )

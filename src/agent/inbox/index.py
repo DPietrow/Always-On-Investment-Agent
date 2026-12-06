@@ -16,7 +16,7 @@ from agent.inbox import chunking
 from agent.inbox.embed import Embedder
 from agent.inbox.sources.gmail import clean_text, message_html, sender_name
 from agent.inbox.sources.roic import parse_turns
-from agent.inbox.tagging import Resolver, Universe, store_tags, tag_text
+from agent.inbox.tagging import Resolver, Universe, news_demotions, store_tags, tag_text
 from agent.jobs import JobContext, run_job
 
 JOB = "index-text"
@@ -86,7 +86,12 @@ def index_documents(
     for row in list(pending_documents(conn, limit)):
         text, chunks = document_chunks(row)
         result = tag_text(f"{row['title'] or ''}\n{text}", uni, resolver)
-        store_tags(conn, row["doc_id"], result)
+        passing = (
+            news_demotions(row["title"], result, uni, resolver)
+            if row["doc_type"] == "news"
+            else set()
+        )
+        store_tags(conn, row["doc_id"], result, passing)
         stats.tagged += len(result.mentions)
         if not chunks:  # e.g. an empty transcript: record a placeholder so it isn't retried
             chunks = [chunking.Chunk(0, f"[{row['doc_type']}]", row["title"] or "(empty)")]
@@ -136,7 +141,7 @@ def retag_documents(
 ) -> IndexStats:
     """Re-tag every indexed document with the current tagger (chunks are kept): rule/model tags
     are recomputed, and news-feed labels are re-checked against the headline and summary."""
-    from agent.inbox.tagging import FEED_ONLY, MIN_TAG_RELEVANCE, feed_tag_relevance
+    from agent.inbox.tagging import MIN_TAG_RELEVANCE, feed_tag_relevance
 
     cur = conn.cursor(row_factory=psycopg.rows.dict_row)
     rows = cur.execute(
@@ -152,16 +157,18 @@ def retag_documents(
         doc_id = row["doc_id"]
         if row["source"].startswith("finnhub:"):
             item = (row["payload"] or {}).get("item") or {}
-            text = (item.get("headline") or "") + "\n" + (item.get("summary") or "")
+            headline = item.get("headline") or ""
+            text = headline + "\n" + (item.get("summary") or "")
             for (t,) in conn.execute(
                 "SELECT ticker FROM text.doc_tickers WHERE doc_id = %s AND relevance >= 1.0",
                 (doc_id,),
             ).fetchall():
-                if feed_tag_relevance(t, names.get(t), text) == FEED_ONLY:
+                rel = feed_tag_relevance(t, names.get(t), text, headline)
+                if rel < 1.0:  # summary-only (MENTION) or never named (FEED_ONLY)
                     conn.execute(
                         "UPDATE text.doc_tickers SET relevance = %s WHERE doc_id = %s"
                         " AND ticker = %s",
-                        (FEED_ONLY, doc_id, t),
+                        (rel, doc_id, t),
                     )
         conn.execute(
             # rule/model tags only (0.7-0.9); relevance is a float4, so never compare it to
@@ -172,7 +179,12 @@ def retag_documents(
         )
         text, _ = document_chunks(row)
         result = tag_text(f"{row['title'] or ''}\n{text}", uni, resolver)
-        store_tags(conn, doc_id, result)
+        passing = (
+            news_demotions(row["title"], result, uni, resolver)
+            if row["doc_type"] == "news"
+            else set()
+        )
+        store_tags(conn, doc_id, result, passing)
         stats.tagged += len(result.mentions)
         stats.documents += 1
         conn.commit()
