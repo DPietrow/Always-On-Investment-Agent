@@ -172,3 +172,14 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Stopped at 09:31 ET: the owner's 8-hour authorization (push at will; work beyond Phase 0) expired at 08:50 ET.
   - Full suite: 685 passed.
 - 2026-12-06 ~09:35 ET: owner authorized autonomous mode until the build is complete. Offsite backups moved to C:\Backups (config.yaml; offsite copy + restore drill pass there). P7.2 judge sim 62cd6e6: PASS ($0.04). P7.3 replay + regression rule (tests: worse blocked, better passes). Running live Batch API replays on agent_sim_test (worse-prompt and v2->v4), ~$3, long-running.
+- 2026-12-06 09:35-10:30 ET. Phase 7 on build/phase-7 (pushed; CI #10-#12 green for phases 4-6):
+  - P7.2 62cd6e6: live judge sim PASS ($0.04).
+  - P7.3 7838565: replay + regression rule.
+    - Live Batch replays on agent_sim_test (15 packets + 12 hard cases, rebaselined): the worse prompt (asks for computed differences) is BLOCKED (numbers 100% -> 78%, 6 new L1 failures, $0.26); v2 -> v4 PASSES (numbers 85% -> 100%, $0.25).
+  - P7.4 46596de + 12e89c4 + 0b281ee: approval flow (migration 0019). 46596de was committed with one test failing; it was fixed in 12e89c4.
+    - The first gate-e2e run failed posting (message over 2000 chars); posts are now split.
+    - The judge's seeded-sim proposal was correctly blocked against a v4 rebaseline (no improvement possible). gate-e2e now uses the plan-11.4 stored baseline (the simulated v2 runs) and labels the post [TEST].
+  - P7.5 f137f81: calibration + scoreboard, calibrate-monthly job.
+  - Phase 8 support 0b281ee: `agent golive scan` (CLEAN) and `agent golive status`; P8 exit suite.
+  - Assumption: until phases merge into main, `prompts/approved` branches from HEAD.
+- 2026-12-06 ~10:40 ET gate-e2e: the judge proposal replays PASS; [TEST] proposal #2 posted to #test-proposals and waits for the owner's ✅ with `agent bot` running (H17). Phase 4 verify crashed at the conversation check (rerunning it alone to see why). Rebuilding agent_sim_test from agent_phase1_test (now with 2y price history) and rerunning the 25-day sim with generator v4 (long-running, posts [SIM] to test channel, cap $5).
