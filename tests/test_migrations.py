@@ -37,7 +37,7 @@ EXPECTED = {
     "agent.runs": "run_id job_name run_date mode prompt_version model packet_hash report_text "
     "tokens_in tokens_out cost_usd created_at",
     "agent.recommendations": "rec_id run_id ticker kind posted_at price_at_post thesis "
-    "confidence source_clusters prompt_version",
+    "confidence source_clusters prompt_version price_date",
     "agent.shadow_candidates": "run_id ticker rank reason_excluded",
     "agent.outcomes": "rec_id horizon benchmark ticker_return benchmark_return excess measured_at",
     "agent.verifier_scores": "score_id run_id layer check_name score passed evidence "
