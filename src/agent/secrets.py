@@ -11,6 +11,7 @@ import getpass
 from collections.abc import Callable
 
 import keyring
+import keyring.errors
 
 SERVICE_PREFIX = "investment-agent/"
 USERNAME = "investment-agent"
@@ -49,7 +50,11 @@ def service_name(name: str) -> str:
 
 
 def get_secret(name: str) -> str:
-    value = keyring.get_password(service_name(name), USERNAME)
+    try:
+        value = keyring.get_password(service_name(name), USERNAME)
+    except keyring.errors.KeyringError:
+        # No usable credential store counts as missing: fail closed, never fall back.
+        raise MissingSecret(name) from None
     if value is None or not value.strip():
         raise MissingSecret(name)
     return value

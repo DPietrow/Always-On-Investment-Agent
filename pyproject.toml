@@ -20,9 +20,11 @@ dependencies = [
     "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.9",
     "pydantic>=2.14.4",
+    "pyyaml>=6.0.4",
     "snaptrade-python-sdk>=13.4.20",
     "structlog>=26.1.0",
     "tenacity>=9.2.1",
+    "tzdata>=2026.6",
 ]
 
 [project.scripts]
