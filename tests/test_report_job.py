@@ -97,7 +97,8 @@ def test_newsletter_present_posts_without_banner(conn):
         "SELECT prompt_version, model, packet_hash, cost_usd FROM agent.runs"
     ).fetchone()
     assert run[0] == "v1" and run[1] == "claude-sonnet-5-5" and run[2] and float(run[3]) > 0
-    assert deps.outbox.threads[0][1].startswith(f"Report {DAY} · run ")
+    assert deps.outbox.threads[0][1].startswith(f"[SIM] Report {DAY} · run ")
+    assert "Simulation over historical data" in text
 
 
 def test_missing_newsletter_waits_until_840_then_posts_with_banner(conn):

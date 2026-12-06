@@ -101,6 +101,7 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
         packet,
         late_at=clock.now() if late else None,
         newsletter_missing=None if has_anchor else ANCHOR_NEWSLETTER,
+        simulated=ctx.mode == "simulated",
     )
     run_id = conn.execute(
         """INSERT INTO agent.runs (job_name, run_date, mode, prompt_version, model,
@@ -119,7 +120,8 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
     ).fetchone()[0]
     conn.commit()
     try:
-        _post_with_retry(ctx, deps, parts, f"Report {day} · run {run_id}")
+        tag = "[SIM] " if ctx.mode == "simulated" else ""
+        _post_with_retry(ctx, deps, parts, f"{tag}Report {day} · run {run_id}")
     except OutboxError as e:
         _log(
             deps,
