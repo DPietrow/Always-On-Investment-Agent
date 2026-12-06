@@ -21,7 +21,28 @@ def build_parser() -> argparse.ArgumentParser:
     secrets_sub.add_parser("status", help="show which secrets are stored (never their values)")
     set_p = secrets_sub.add_parser("set", help="store a secret (prompts with hidden input)")
     set_p.add_argument("name", help="secret name, e.g. pg-owner, anthropic, fred")
+
+    mig = sub.add_parser("migrate", help="apply pending SQL migrations")
+    mig.add_argument("--target", choices=["test", "live"], default="test")
+    mig.add_argument("--create", action="store_true", help="create the database if missing")
     return parser
+
+
+def _cmd_migrate(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db, migrate
+
+    dsn = db.owner_dsn(args.target)
+    if args.create and db.ensure_database(dsn):
+        print(f"created database {db.dbname_of(dsn)}")
+    with psycopg.connect(dsn) as conn:
+        applied = migrate.migrate(conn)
+    if applied:
+        print("applied: " + ", ".join(applied))
+    else:
+        print(f"{db.dbname_of(dsn)}: up to date")
+    return 0
 
 
 def _cmd_secrets(args: argparse.Namespace) -> int:
@@ -47,9 +68,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
-    if args.command == "secrets":
-        return _cmd_secrets(args)
-    return 0
+    handlers = {"secrets": _cmd_secrets, "migrate": _cmd_migrate}
+    return handlers[args.command](args)
 
 
 if __name__ == "__main__":
