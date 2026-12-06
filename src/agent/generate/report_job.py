@@ -49,6 +49,8 @@ class ReportDeps:
     # Layer 2 (owner-approved rubric, Opus): scores every posted report afterwards; it never
     # delays or blocks the post. (report, packet) -> (checks, injection_attempts, data).
     l2: Callable[[Report, Packet], tuple] | None = None
+    # Haiku re-ranking of search results for the packet's excerpts (None: hybrid order)
+    reranker: Callable | None = None
 
 
 def anchor_arrived(conn: psycopg.Connection, day: dt.date, now: dt.datetime) -> bool:
@@ -108,7 +110,7 @@ def run_report(ctx: JobContext, deps: ReportDeps, kind: str = "report") -> int |
 
         prompt_override = replace(load_prompt("generator"), model=BUY_MODEL, effort="high")
     now = clock.now()
-    packet = build_packet(conn, deps.cfg, deps.embedder, now, day)
+    packet = build_packet(conn, deps.cfg, deps.embedder, now, day, deps.reranker)
     store_packet(conn, packet, now)
     conn.commit()
 

@@ -16,7 +16,14 @@ from agent.inbox import chunking
 from agent.inbox.embed import Embedder
 from agent.inbox.sources.gmail import clean_text, message_html, sender_name
 from agent.inbox.sources.roic import parse_turns
-from agent.inbox.tagging import Resolver, Universe, news_demotions, store_tags, tag_text
+from agent.inbox.tagging import (
+    Resolver,
+    Universe,
+    apply_about_caps,
+    news_demotions,
+    store_tags,
+    tag_text,
+)
 from agent.jobs import JobContext, run_job
 
 JOB = "index-text"
@@ -81,8 +88,11 @@ def index_documents(
     resolver: Resolver | None,
     limit: int = 500,
     stats: IndexStats | None = None,
+    judge=None,
 ) -> IndexStats:
+    """``judge``: SubjectJudge deciding which headline company is the subject (None: rule)."""
     stats = stats or IndexStats()
+    names = dict(conn.execute("SELECT ticker, name FROM core.securities").fetchall())
     for row in list(pending_documents(conn, limit)):
         text, chunks = document_chunks(row)
         result = tag_text(f"{row['title'] or ''}\n{text}", uni, resolver)
@@ -92,6 +102,17 @@ def index_documents(
             else set()
         )
         store_tags(conn, row["doc_id"], result, passing)
+        apply_about_caps(
+            conn,
+            row["doc_id"],
+            row["doc_type"],
+            row["title"],
+            row["payload"],
+            uni,
+            resolver,
+            names,
+            judge,
+        )
         stats.tagged += len(result.mentions)
         if not chunks:  # e.g. an empty transcript: record a placeholder so it isn't retried
             chunks = [chunking.Chunk(0, f"[{row['doc_type']}]", row["title"] or "(empty)")]
@@ -127,17 +148,22 @@ def run_index(
     resolver: Resolver | None,
     limit: int = 500,
     stats: IndexStats | None = None,
+    judge=None,
 ):
     stats = stats if stats is not None else IndexStats()
 
     def handler(c: JobContext) -> None:
-        index_documents(c.conn, embedder, uni, resolver, limit, stats)
+        index_documents(c.conn, embedder, uni, resolver, limit, stats, judge)
 
     return run_job(JOB, ctx, {JOB: handler})
 
 
 def retag_documents(
-    conn: psycopg.Connection, uni: Universe, resolver: Resolver | None, stats: IndexStats
+    conn: psycopg.Connection,
+    uni: Universe,
+    resolver: Resolver | None,
+    stats: IndexStats,
+    judge=None,
 ) -> IndexStats:
     """Re-tag every indexed document with the current tagger (chunks are kept): rule/model tags
     are recomputed, and news-feed labels are re-checked against the headline and summary."""
@@ -185,6 +211,9 @@ def retag_documents(
             else set()
         )
         store_tags(conn, doc_id, result, passing)
+        apply_about_caps(
+            conn, doc_id, row["doc_type"], row["title"], row["payload"], uni, resolver, names, judge
+        )
         stats.tagged += len(result.mentions)
         stats.documents += 1
         conn.commit()

@@ -213,15 +213,23 @@ def _cmd_index(args: argparse.Namespace) -> int:
             if args.no_llm
             else LLMResolver(AnthropicLLM(), conn, clock, max_calls=2000 if args.retag else 200)
         )
+        from agent.inbox.tagging import SubjectJudge
+
+        judge = (
+            None
+            if args.no_llm
+            else SubjectJudge(AnthropicLLM(), conn, clock, max_calls=5000 if args.retag else 500)
+        )
         if args.retag:
             from agent.inbox.index import retag_documents
 
-            retag_documents(conn, uni, resolver, stats)
+            retag_documents(conn, uni, resolver, stats, judge)
             cost = f" llm_calls={resolver.calls} cost=${resolver.cost_usd:.4f}" if resolver else ""
-            print(f"retag: documents={stats.documents} tags={stats.tagged}{cost}")
+            sub = f" subject_calls={judge.calls} ${judge.cost_usd:.4f}" if judge else ""
+            print(f"retag: documents={stats.documents} tags={stats.tagged}{cost}{sub}")
             return 0
         result = run_index(
-            JobContext(conn, clock, "live"), Embedder(), uni, resolver, args.limit, stats
+            JobContext(conn, clock, "live"), Embedder(), uni, resolver, args.limit, stats, judge
         )
     cost = f" llm_calls={resolver.calls} cost=${resolver.cost_usd:.4f}" if resolver else ""
     print(
@@ -834,6 +842,10 @@ def _cmd_bot(args: argparse.Namespace) -> int:
     reader = db.role_dsn("agent_reader", "live", cfg)
     llm = LLMClient(AnthropicLLM(), "chat", False, cfg.llm.monthly_budget_usd)
 
+    from agent.inbox.rerank import rerank
+
+    rerank_llm = LLMClient(AnthropicLLM(), "rerank", False, cfg.llm.monthly_budget_usd)
+
     def factory(send):
         from agent.notify import send_email
 
@@ -846,6 +858,7 @@ def _cmd_bot(args: argparse.Namespace) -> int:
             Embedder(),
             publish=True,
             notify=send_email,
+            reranker=lambda query, hits, k: rerank(rerank_llm, query, hits, k),
         )
 
     run_bot(cfg, factory, once=args.once)

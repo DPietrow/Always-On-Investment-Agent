@@ -55,7 +55,10 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def excerpts_for(conn, embedder, r: ScreenResult, as_of: dt.datetime) -> list[dict]:
+def excerpts_for(conn, embedder, r: ScreenResult, as_of: dt.datetime, reranker=None) -> list[dict]:
+    """``reranker(query, hits, k)``: optional LLM re-ranking of a larger pool (H12)."""
+    from agent.inbox.rerank import POOL
+
     query = f"{r.name or r.ticker} demand outlook margins risks guidance"
     hits = search(
         conn,
@@ -64,8 +67,10 @@ def excerpts_for(conn, embedder, r: ScreenResult, as_of: dt.datetime) -> list[di
         as_of,
         [r.ticker],
         since=as_of - dt.timedelta(days=EXCERPT_DAYS),
-        k=MAX_EXCERPTS * 2,
+        k=POOL if reranker else MAX_EXCERPTS * 2,
     )
+    if reranker is not None:
+        hits = reranker(query, hits, MAX_EXCERPTS * 2)
     out, seen_clusters = [], set()
     meta = {
         row[0]: row[1:]
@@ -274,7 +279,12 @@ def portfolio_checks(conn, cfg: AppConfig, results: list[ScreenResult], as_of: d
 
 
 def build_packet(
-    conn: psycopg.Connection, cfg: AppConfig, embedder, as_of: dt.datetime, run_date: dt.date
+    conn: psycopg.Connection,
+    cfg: AppConfig,
+    embedder,
+    as_of: dt.datetime,
+    run_date: dt.date,
+    reranker=None,
 ) -> Packet:
     from agent.inbox.discovery import expand
 
@@ -290,7 +300,7 @@ def build_packet(
     passed = [r for r in results if r.passed][:MAX_CANDIDATES]
     candidates = []
     for r in passed:
-        excerpts = excerpts_for(conn, embedder, r, as_of)
+        excerpts = excerpts_for(conn, embedder, r, as_of, reranker)
         sources = len({e["cluster_id"] for e in excerpts})
         candidates.append(
             {

@@ -187,27 +187,36 @@ def _yes(v: str) -> bool:
     return v.strip().lower() in ("y", "yes", "1", "true", "x")
 
 
-def recall_at_k(conn, embedder, as_of: dt.datetime, labels: Path, k: int = 8) -> float:
+def recall_at_k(
+    conn, embedder, as_of: dt.datetime, labels: Path, k: int = 8, reranker=None
+) -> float:
+    """Achievable recall@k (owner decision 2026-12-06): of the relevant passages a top-k could
+    hold (at most k per question), the share that is in the top k. Plain recall@k is capped
+    below 1 when a question has more than k relevant passages (18 of 20 for one question).
+    ``reranker(query, hits, k)``: optional re-ranking of a larger pool."""
+    from agent.inbox.rerank import POOL
+
     by_query: dict[str, dict] = {}
-    with labels.open(encoding="utf-8") as fh:
+    with labels.open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
             q = by_query.setdefault(row["query"], {"tickers": row["tickers"], "relevant": set()})
             if _yes(row["relevant (y/n)"]):
                 q["relevant"].add(int(row["chunk_id"]))
-    found = total = 0
+    found = possible = 0
     for query, q in by_query.items():
         if not q["relevant"]:
             continue
         tickers = q["tickers"].split(",") if q["tickers"] else None
-        top = {
-            h.chunk_id
-            for h in search(conn, query, embedder.embed_query(query), as_of, tickers, k=k)
-        }
-        found += len(q["relevant"] & top)
-        total += len(q["relevant"])
-    if total == 0:
+        vec = embedder.embed_query(query)
+        if reranker is None:
+            hits = search(conn, query, vec, as_of, tickers, k=k)
+        else:
+            hits = reranker(query, search(conn, query, vec, as_of, tickers, k=POOL), k)
+        found += len(q["relevant"] & {h.chunk_id for h in hits})
+        possible += min(k, len(q["relevant"]))
+    if possible == 0:
         raise ValueError("no relevant chunks labeled")
-    return found / total
+    return found / possible
 
 
 def tagging_precision(labels: Path) -> tuple[float, int]:

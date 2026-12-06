@@ -63,6 +63,7 @@ class BotCore:
         gate_worktree: Path | None = None,
         publish: bool = False,
         notify=None,
+        reranker=None,
     ) -> None:
         self.owner_id, self.reader_dsn, self.llm, self.clock = owner_id, reader_dsn, llm, clock
         self.send, self.embedder = send, embedder
@@ -73,6 +74,7 @@ class BotCore:
         )
         # after an approved commit: push + open the PR, then e-mail the owner (notify)
         self.publish, self.notify = publish, notify
+        self.reranker = reranker  # Haiku re-ranking for the search tool (None: hybrid order)
 
     # -- storage ---------------------------------------------------------------------------
 
@@ -148,7 +150,7 @@ class BotCore:
                     "SELECT report_text FROM agent.runs WHERE run_id = %s", (run_id,)
                 ).fetchone()
                 report = row[0] if row else None
-            ctx = ToolContext(self.reader_dsn, self.clock.now(), self.embedder)
+            ctx = ToolContext(self.reader_dsn, self.clock.now(), self.embedder, self.reranker)
             reply = respond(
                 self.llm, ctx, conn, history, m.content, source_msg_id=msg_id, thread_report=report
             )

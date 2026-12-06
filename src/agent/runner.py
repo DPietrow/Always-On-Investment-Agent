@@ -79,7 +79,7 @@ def _pipeline(rt: Runtime, ctx: JobContext, sources: tuple[str, ...]) -> str | N
     from agent.inbox.signals import compute_all
     from agent.inbox.sources import IngestStats, ingest
     from agent.inbox.sources.registry import build
-    from agent.inbox.tagging import LLMResolver, Universe
+    from agent.inbox.tagging import LLMResolver, SubjectJudge, Universe
     from agent.llm import AnthropicLLM
 
     failed = []
@@ -94,7 +94,8 @@ def _pipeline(rt: Runtime, ctx: JobContext, sources: tuple[str, ...]) -> str | N
             failed.append(f"{name}: {res.error}")
     uni = Universe.from_db(ctx.conn, prior=rt.cfg.universe.tickers)
     resolver = LLMResolver(AnthropicLLM(), ctx.conn, rt.clock)
-    index_documents(ctx.conn, Embedder(), uni, resolver, limit=2000)
+    judge = SubjectJudge(AnthropicLLM(), ctx.conn, rt.clock)
+    index_documents(ctx.conn, Embedder(), uni, resolver, limit=2000, judge=judge)
     cluster_documents(ctx.conn)
     compute_all(ctx.conn, rt.cfg.universe.tickers, rt.clock.now())
     ctx.conn.commit()
@@ -130,6 +131,16 @@ def _layer2(rt: Runtime):
     return lambda report, packet: verify_l2(client, report, packet)
 
 
+def _reranker(rt: Runtime):
+    """Haiku re-ranking for report excerpts (non-essential: at the budget cap it stops and the
+    hybrid order is used)."""
+    from agent.inbox.rerank import rerank
+    from agent.llm import AnthropicLLM, LLMClient
+
+    client = LLMClient(AnthropicLLM(), "rerank", False, rt.cfg.llm.monthly_budget_usd)
+    return lambda query, hits, k: rerank(client, query, hits, k)
+
+
 def _report(rt: Runtime, ctx: JobContext) -> None:
     from agent.generate.report_job import ReportDeps, run_report
     from agent.inbox.embed import Embedder
@@ -137,7 +148,13 @@ def _report(rt: Runtime, ctx: JobContext) -> None:
 
     llm = LLMClient(AnthropicLLM(), "report", False, rt.cfg.llm.monthly_budget_usd)
     deps = ReportDeps(
-        rt.cfg, Embedder(), llm, rt.outbox(), scores_dsn=rt.dsn("evaluator"), l2=_layer2(rt)
+        rt.cfg,
+        Embedder(),
+        llm,
+        rt.outbox(),
+        scores_dsn=rt.dsn("evaluator"),
+        l2=_layer2(rt),
+        reranker=_reranker(rt),
     )
     ctx.extra["run_id"] = run_report(ctx, deps)
 
@@ -212,7 +229,13 @@ def _buy_candidates(rt: Runtime, ctx: JobContext) -> None:
 
     llm = LLMClient(AnthropicLLM(), "buy-candidates", False, rt.cfg.llm.monthly_budget_usd)
     deps = ReportDeps(
-        rt.cfg, Embedder(), llm, rt.outbox(), scores_dsn=rt.dsn("evaluator"), l2=_layer2(rt)
+        rt.cfg,
+        Embedder(),
+        llm,
+        rt.outbox(),
+        scores_dsn=rt.dsn("evaluator"),
+        l2=_layer2(rt),
+        reranker=_reranker(rt),
     )
     ctx.extra["run_id"] = run_report(ctx, deps, kind="buy-candidates")
 

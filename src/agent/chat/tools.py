@@ -41,6 +41,7 @@ class ToolContext:
     dsn: str  # must log in AS agent_reader (checked on every connection)
     as_of: dt.datetime
     embedder: object | None = None
+    reranker: object | None = None  # (query, hits, k) -> hits; None: hybrid order
 
 
 def _readonly(ctx: ToolContext):
@@ -94,6 +95,8 @@ def search_text(
         raise ToolError("search is unavailable")
     conn = _readonly(ctx)
     try:
+        from agent.inbox.rerank import POOL
+
         hits = search(
             conn,
             query,
@@ -101,8 +104,10 @@ def search_text(
             ctx.as_of,
             tickers,
             since=ctx.as_of - dt.timedelta(days=days),
-            k=8,
+            k=POOL if ctx.reranker else 8,
         )
+        if ctx.reranker is not None:
+            hits = ctx.reranker(query, hits, 8)
     finally:
         conn.rollback()
         conn.close()
