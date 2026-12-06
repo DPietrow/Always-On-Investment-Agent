@@ -5,6 +5,14 @@ from agent.inbox.sources.registry import factory
 from agent.secrets import get_secret
 
 
+@factory("roic")
+def _roic(cfg, clock, start, end):
+    from agent.inbox.sources.roic import RATE, RoicTranscripts
+
+    http = HttpClient("roic", rate=RATE, clock=clock)
+    return RoicTranscripts(cfg.universe.watchlist, get_secret("roic"), http)
+
+
 @factory("finnhub")
 def _finnhub(cfg, clock, start, end):
     from agent.inbox.sources.finnhub import RATE, FinnhubSource

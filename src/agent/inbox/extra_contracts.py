@@ -7,6 +7,30 @@ from agent.inbox.contracts import _require, contract
 from agent.inbox.http import SourceError
 
 
+@contract("roic")
+def _roic(cfg) -> str:
+    from agent.inbox.sources import roic
+    from agent.inbox.sources.registry import build
+
+    src = build("roic", cfg, SystemClock())
+    calls = src.http.get_json(f"{roic.BASE}/list/AAPL", params={"apikey": src.api_key, "limit": 1})
+    if not calls or not {"symbol", "year", "quarter", "date"} <= calls[0].keys():
+        raise SourceError("roic: call list schema changed")
+    t = src.http.get_json(
+        f"{roic.BASE}/transcript/AAPL",
+        params={"apikey": src.api_key, "year": calls[0]["year"], "quarter": calls[0]["quarter"]},
+    )
+    if not {"symbol", "year", "quarter", "date", "content"} <= t.keys():
+        raise SourceError("roic: transcript schema changed")
+    turns = roic.parse_turns(t["content"])
+    sections = {x.section for x in turns}
+    _require(
+        turns and "qa" in sections and "prepared" in sections,
+        "roic: transcript did not split into prepared remarks + Q&A",
+    )
+    return f"AAPL latest call: {len(turns)} turns, prepared+qa split ok"
+
+
 @contract("finnhub")
 def _finnhub(cfg) -> str:
     from agent.inbox.sources.registry import build
