@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import re
 import shutil
@@ -85,25 +86,42 @@ def nightly(dsn: str, out_dir: Path, clock: Clock) -> Path:
     target = out_dir / f"agent-{now:%Y%m%d-%H%M}.dump"
     tmp = target.with_suffix(".dump.partial")
     args, env = _pg_env(dsn)
-    _run(
-        [
-            _tool("pg_dump"),
-            *args,
-            "-d",
-            db.dbname_of(dsn),
-            "-Fc",
-            "--no-owner",
-            "--role",
-            "pg_read_all_data",
-            "--enable-row-security",
-            "-f",
-            str(tmp),
-        ],
-        env,
-    )
+    # Row counts taken in the very snapshot pg_dump uses, so the restore drill can compare
+    # exactly even though the live database keeps changing.
+    with psycopg.connect(dsn) as snap:
+        snap.execute("SET ROLE pg_read_all_data")
+        snap.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        snapshot = snap.execute("SELECT pg_export_snapshot()").fetchone()[0]
+        counts = _counts(snap)
+        _run(
+            [
+                _tool("pg_dump"),
+                *args,
+                "-d",
+                db.dbname_of(dsn),
+                "-Fc",
+                "--no-owner",
+                "--role",
+                "pg_read_all_data",
+                "--enable-row-security",
+                "--snapshot",
+                snapshot,
+                "-f",
+                str(tmp),
+            ],
+            env,
+        )
+        snap.rollback()
     tmp.replace(target)  # only complete dumps get the final name
+    manifest(target).write_text(json.dumps(counts, indent=1, sort_keys=True), encoding="utf-8")
     prune_local(out_dir, now)
     return target
+
+
+def manifest(dump: Path) -> Path:
+    """Row counts at dump time (table names and counts only: no row data)."""
+    name = dump.name[:-4] if dump.name.endswith(".enc") else dump.name
+    return dump.with_name(name + ".counts.json")
 
 
 def _stamp(name: str, pattern: re.Pattern) -> dt.datetime | None:
@@ -119,6 +137,7 @@ def prune_local(out_dir: Path, now: dt.datetime, keep_days: int = LOCAL_KEEP_DAY
         stamp = _stamp(f.name, DUMP_RE)
         if stamp is not None and now - stamp > dt.timedelta(days=keep_days):
             f.unlink()
+            manifest(f).unlink(missing_ok=True)
             removed.append(f)
     return removed
 
@@ -192,9 +211,12 @@ def offsite(local_dir: Path, offsite_dir: Path, passphrase: str) -> Path:
     offsite_dir.mkdir(parents=True, exist_ok=True)
     dst = offsite_dir / (src.name + ".enc")
     encrypt_file(src, dst, passphrase)
+    if manifest(src).exists():
+        shutil.copyfile(manifest(src), manifest(dst))
     copies = sorted(f for f in offsite_dir.iterdir() if ENC_RE.match(f.name))
     for old in copies[:-OFFSITE_KEEP]:
         old.unlink()
+        manifest(old).unlink(missing_ok=True)
     return dst
 
 
@@ -203,16 +225,20 @@ def offsite(local_dir: Path, offsite_dir: Path, passphrase: str) -> Path:
 
 def row_counts(dsn: str) -> dict[str, int]:
     with psycopg.connect(dsn) as conn:
-        tables = conn.execute(
-            "SELECT schemaname, tablename FROM pg_tables WHERE schemaname NOT IN"
-            " ('pg_catalog', 'information_schema') ORDER BY 1, 2"
-        ).fetchall()
-        return {
-            f"{s}.{t}": conn.execute(
-                sql.SQL("SELECT count(*) FROM {}.{}").format(sql.Identifier(s), sql.Identifier(t))
-            ).fetchone()[0]
-            for s, t in tables
-        }
+        return _counts(conn)
+
+
+def _counts(conn: psycopg.Connection) -> dict[str, int]:
+    tables = conn.execute(
+        "SELECT schemaname, tablename FROM pg_tables WHERE schemaname NOT IN"
+        " ('pg_catalog', 'information_schema') ORDER BY 1, 2"
+    ).fetchall()
+    return {
+        f"{s}.{t}": conn.execute(
+            sql.SQL("SELECT count(*) FROM {}.{}").format(sql.Identifier(s), sql.Identifier(t))
+        ).fetchone()[0]
+        for s, t in tables
+    }
 
 
 def restore_drill(
@@ -222,7 +248,8 @@ def restore_drill(
     passphrase: str | None = None,
 ) -> dict[str, tuple[int, int]]:
     """Restore ``dump`` (``.enc`` needs ``passphrase``) into ``scratch_db``; returns mismatches
-    ``{table: (source, restored)}`` (empty = pass). Counts are taken as the owner."""
+    ``{table: (expected, restored)}`` (empty = pass). Expected counts come from the dump's
+    manifest (same snapshot as the dump); without one, from the source database now."""
     scratch = make_conninfo(source_owner_dsn, dbname=scratch_db)
     db.recreate_test_database(scratch)  # refuses anything not named *_test
     plain = dump
@@ -248,5 +275,7 @@ def restore_drill(
     finally:
         if plain != dump:
             plain.unlink(missing_ok=True)
-    src, dst = row_counts(source_owner_dsn), row_counts(scratch)
+    m = manifest(dump)
+    src = json.loads(m.read_text(encoding="utf-8")) if m.exists() else row_counts(source_owner_dsn)
+    dst = row_counts(scratch)
     return {t: (n, dst.get(t, -1)) for t, n in src.items() if dst.get(t, -1) != n}

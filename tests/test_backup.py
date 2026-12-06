@@ -72,3 +72,20 @@ def test_dump_as_backup_role_and_restore_drill(tmp_path, migrated_dsn):
     assert backup.restore_drill(enc, migrated_dsn, passphrase="drill pass") == {}
     scratch = make_conninfo(migrated_dsn, dbname="agent_restore_drill_test")
     assert backup.row_counts(scratch)["agent.memory_items"] == 1  # RLS rows were dumped
+
+
+@pytest.mark.db
+@pytest.mark.local
+def test_drill_uses_dump_time_counts_while_source_keeps_changing(tmp_path, migrated_dsn):
+    backup_dsn = make_conninfo(db.role_dsn("backup", "test"), dbname=db.dbname_of(migrated_dsn))
+    dump = backup.nightly(backup_dsn, tmp_path, SimClock(at_et(dt.date(2026, 3, 21), 2)))
+    assert backup.manifest(dump).exists()
+    with psycopg.connect(migrated_dsn) as c:  # the live database moves on after the dump
+        c.execute(
+            "INSERT INTO agent.memory_items (kind, content, status, created_at) VALUES"
+            " ('preference', 'after dump', 'proposed', now())"
+        )
+        c.commit()
+    enc = backup.offsite(tmp_path, tmp_path / "off", "pw")
+    assert backup.manifest(enc).exists()
+    assert backup.restore_drill(enc, migrated_dsn, passphrase="pw") == {}
