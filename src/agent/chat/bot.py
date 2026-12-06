@@ -21,6 +21,7 @@ from agent.chat.tools import ToolContext
 from agent.clock import Clock
 from agent.llm import LLMClient
 from agent.outbox import sanitize
+from agent.schedule import checks
 
 CONFIRM = "✅"
 THUMBS = {"👍": "up", "👎": "down"}
@@ -104,6 +105,20 @@ class BotCore:
             if msg_id is None:
                 return None  # already handled (e.g. seen again during catch-up)
             where = m.thread_id or m.channel_id
+            back = checks.parse_away(m.content, self.clock.now())
+            if back is not None:  # P5.3: no model call needed
+                checks.record_away(conn, self.clock.now(), back, m.content)
+                self._say(
+                    conn,
+                    where,
+                    m.channel_id,
+                    m.thread_id,
+                    run_id,
+                    f"Away noted until {back:%A %Y-%m-%d}. I'll hold missing-report alerts "
+                    "and greet you with a catch-up digest when you're back.",
+                )
+                conn.commit()
+                return Reply("away noted")
             history = [
                 (a, b)
                 for a, b in conn.execute(
