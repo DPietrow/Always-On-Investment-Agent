@@ -138,7 +138,7 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
     conn.commit()
     try:
         tag = "[SIM] " if ctx.mode == "simulated" else ""
-        _post_with_retry(ctx, deps, parts, f"{tag}Report {day} · run {run_id}")
+        posted = _post_with_retry(ctx, deps, parts, f"{tag}Report {day} · run {run_id}")
     except OutboxError as e:
         _log(
             deps,
@@ -148,6 +148,20 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
         raise
     # P3.1/P3.2: ledger entries use the actual posting time (never earlier).
     posted_at = clock.now()
+    # Thread -> run_id mapping (the Phase 4 bot links discussion in the thread to this run).
+    channels = getattr(deps.outbox, "channels", None)
+    conn.execute(
+        "INSERT INTO agent.messages (discord_id, channel_id, thread_id, run_id, author, body,"
+        " sent_at) VALUES (%s, %s, %s, %s, 'agent', %s, %s) ON CONFLICT (discord_id) DO NOTHING",
+        (
+            posted.message_ids[0],
+            channels.daily_report if channels else "daily_report",
+            posted.thread_id,
+            run_id,
+            parts[0],
+            posted_at,
+        ),
+    )
     record_recommendations(conn, run_id, report, packet, posted_at, prompt.version)
     record_control(conn, packet, posted_at, ctx.mode, deps.cfg.policy.picks_per_period[1])
     conn.commit()

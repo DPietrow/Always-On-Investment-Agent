@@ -261,12 +261,117 @@ def _labels() -> list[CheckResult]:
     return out
 
 
+# ------------------------------------------------------------------------------- phase 2
+
+SIM_DB = PHASE1_DB  # the simulated reporting run uses the phase-1 backfill database
+
+
+def _sim_reports() -> CheckResult:
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    from agent import db
+    from agent.generate.report import DISCORD_LIMIT, split_messages
+
+    name = "20+ simulated report days, within limits, with threads"
+    dsn = make_conninfo(db.owner_dsn("test"), dbname=SIM_DB)
+    try:
+        with psycopg.connect(dsn) as conn:
+            rows = conn.execute(
+                """SELECT r.run_date, r.report_text, m.thread_id FROM agent.runs r
+                   LEFT JOIN agent.messages m USING (run_id)
+                   WHERE r.job_name = 'report' AND r.mode = 'simulated'"""
+            ).fetchall()
+            failed = conn.execute(
+                "SELECT count(*) FROM agent.job_runs WHERE job_name='report' AND status='failed'"
+            ).fetchone()[0]
+    except psycopg.OperationalError as e:
+        return CheckResult(name, "FAIL", f"{SIM_DB} unavailable: {e}")
+    days = {r[0] for r in rows}
+    no_thread = [str(r[0]) for r in rows if not r[2]]
+    too_long = [
+        str(r[0]) for r in rows if any(len(p) > DISCORD_LIMIT for p in split_messages(r[1] or ""))
+    ]
+    ok = len(days) >= 20 and not no_thread and not too_long and failed == 0
+    return CheckResult(
+        name,
+        "PASS" if ok else "FAIL",
+        f"{len(days)} days; missing threads {no_thread[:5]}; too long "
+        f"{too_long[:5]}; failed report jobs {failed}",
+    )
+
+
+def _manual(name: str, why: str) -> Callable[[], CheckResult]:
+    return lambda: CheckResult(name, "MANUAL", why)
+
+
+# ------------------------------------------------------------------------------- phase 3
+
+
+def _injection_live() -> CheckResult:
+    from agent.cli import _injection_suite
+
+    code = _injection_suite()
+    return CheckResult(
+        "injection suite (live): none followed, all flagged", "PASS" if code == 0 else "FAIL"
+    )
+
+
+def _rubric_approved() -> CheckResult:
+    from agent.llm import load_prompt
+
+    v = load_prompt("verifier_rubric").version
+    if "draft" in v:
+        return CheckResult(
+            "rubric v0 approved by owner (H13)",
+            "MANUAL",
+            f"prompts/verifier_rubric.md is {v}: owner review pending",
+        )
+    return CheckResult("rubric v0 approved by owner (H13)", "PASS", v)
+
+
 def _multi(fn: Callable[[], list[CheckResult]]) -> Callable[[], list[CheckResult]]:
     fn.multi = True  # type: ignore[attr-defined]
     return fn
 
 
 PHASE_CHECKS: dict[int, list[Callable[[], CheckResult]]] = {
+    2: [
+        _cmd_check("ruff check", _uv("ruff", "check", ".")),
+        _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),
+        _sim_reports,
+        _cmd_check(
+            "failure paths (newsletter missing, Discord error, generator error)",
+            _uv("pytest", "-q", "tests/test_report_job.py"),
+        ),
+        _cmd_check(
+            "golden render tests",
+            _uv("pytest", "-q", "tests/test_generator.py", "tests/test_outbox.py"),
+        ),
+        _manual(
+            "one live 8:30 Task Scheduler trigger in the test channel",
+            "needs scheduled-task registration (P5.6, owner gate H16 / S4)",
+        ),
+        _gitleaks_history,
+    ],
+    3: [
+        _cmd_check("ruff check", _uv("ruff", "check", ".")),
+        _cmd_check(
+            "seeded errors 100% caught, 0 false failures",
+            _uv("pytest", "-q", "tests/test_verifier_l1.py"),
+        ),
+        _cmd_check(
+            "ledger: no backdating; control arm logged",
+            _uv("pytest", "-q", "tests/test_ledger.py", "tests/test_report_job.py"),
+        ),
+        _rubric_approved,
+        _injection_live,
+        _manual(
+            "Layer 2 agreement >= 80% on 20 owner-labelled reports (H14)",
+            "needs owner labels (P3.6)",
+        ),
+        _gitleaks_history,
+    ],
     1: [
         _cmd_check("ruff check", _uv("ruff", "check", ".")),
         _cmd_check("full test suite (incl. local)", _uv("pytest", "-q")),
