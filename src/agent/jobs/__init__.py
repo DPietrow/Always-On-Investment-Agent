@@ -78,20 +78,30 @@ def run_job(
         except Exception as exc:
             ctx.conn.rollback()
             err = _short_error(exc)
+            tokens, cost = _usage(ctx)
             ctx.conn.execute(
-                "UPDATE agent.job_runs SET status='failed', finished_at=%s, error=%s"
-                " WHERE job_run_id=%s",
-                (ctx.clock.now(), err, job_run_id),
+                "UPDATE agent.job_runs SET status='failed', finished_at=%s, error=%s,"
+                " tokens=%s, cost_usd=%s WHERE job_run_id=%s",
+                (ctx.clock.now(), err, tokens, cost, job_run_id),
             )
             ctx.conn.commit()
             return JobResult(job_run_id, name, "failed", err)
+        tokens, cost = _usage(ctx)
         ctx.conn.execute(
-            "UPDATE agent.job_runs SET status='success', finished_at=%s, watermark=%s"
-            " WHERE job_run_id=%s",
-            (ctx.clock.now(), watermark, job_run_id),
+            "UPDATE agent.job_runs SET status='success', finished_at=%s, watermark=%s,"
+            " tokens=%s, cost_usd=%s WHERE job_run_id=%s",
+            (ctx.clock.now(), watermark, tokens, cost, job_run_id),
         )
         ctx.conn.commit()
         return JobResult(job_run_id, name, "success")
+
+
+def _usage(ctx: JobContext) -> tuple[int | None, float | None]:
+    """LLM usage recorded by the job's LLMClient (shared dict in ``ctx.extra['usage']``)."""
+    usage = ctx.extra.get("usage")
+    if not usage:
+        return None, None
+    return int(usage.get("tokens", 0)), round(float(usage.get("cost_usd", 0.0)), 6)
 
 
 def _log_skipped(name: str, ctx: JobContext) -> JobResult:
