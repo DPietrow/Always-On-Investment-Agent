@@ -35,6 +35,13 @@ $User = "$env:USERDOMAIN\$env:USERNAME"
 
 if (-not (Test-Path $Agent)) { throw "agent.exe not found at $Agent. Run 'uv sync' in $Repo first." }
 
+# Registering tasks that run while logged off needs an elevated window (the tasks themselves
+# run with LeastPrivilege). Fail early with the fix instead of "Access is denied" halfway.
+$elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $elevated -and -not $WhatIf) {
+    throw 'Run this from an elevated PowerShell: Start > type PowerShell > right-click > Run as administrator. (The tasks still run without admin rights.)'
+}
+
 if ($Remove) {
     $tasks = Get-ScheduledTask -TaskPath $Folder -ErrorAction SilentlyContinue
     foreach ($t in $tasks) { Unregister-ScheduledTask -TaskName $t.TaskName -TaskPath $Folder -Confirm:$false }
