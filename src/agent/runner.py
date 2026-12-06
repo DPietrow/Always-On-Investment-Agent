@@ -159,7 +159,53 @@ def _recover(rt: Runtime, ctx: JobContext) -> None:
     ctx.extra["recover"] = out
 
 
+def _sync_portfolio(rt: Runtime, ctx: JobContext) -> None:
+    from agent.portfolio.snaptrade import SnapTradeAPI, sync
+
+    api = rt.extra.get("broker_api") or SnapTradeAPI.from_secrets()
+    stats = sync(
+        ctx.conn, api, rt.cfg.broker.taxable_account_name, rt.cfg.broker.taxable_alias, rt.clock
+    )
+    ctx.extra["sync"] = stats
+    from agent.portfolio.reconcile import after_sync
+
+    for question in after_sync(ctx.conn, rt.clock.now()):
+        rt.outbox().post("chat", question)
+
+
+def _cash_check(rt: Runtime, ctx: JobContext) -> None:
+    from agent.portfolio import CASH_TICKER, contributions
+    from agent.portfolio.checks import sizing
+
+    alias = rt.cfg.broker.taxable_alias
+    period = contributions.cash_check(ctx.conn, alias, rt.clock.now())
+    if period is None:
+        return
+    row = ctx.conn.execute(
+        "SELECT market_value FROM core.broker_positions WHERE account_alias = %s AND ticker = %s"
+        " ORDER BY as_of DESC LIMIT 1",
+        (alias, CASH_TICKER),
+    ).fetchone()
+    names = sizing(float(row[0]) if row else period["amount"], rt.cfg.policy).max_names
+    with psycopg.connect(rt.dsn("agent_reader")) as reader:
+        lines = contributions.recheck(reader, period["expected_date"], rt.clock.now())
+    rt.outbox().post("daily_report", contributions.cash_arrived_message(period, lines, names))
+
+
+def _buy_candidates(rt: Runtime, ctx: JobContext) -> None:
+    from agent.generate.report_job import ReportDeps, run_report
+    from agent.inbox.embed import Embedder
+    from agent.llm import AnthropicLLM, LLMClient
+
+    llm = LLMClient(AnthropicLLM(), "buy-candidates", False, rt.cfg.llm.monthly_budget_usd)
+    deps = ReportDeps(rt.cfg, Embedder(), llm, rt.outbox(), scores_dsn=rt.dsn("evaluator"))
+    ctx.extra["run_id"] = run_report(ctx, deps, kind="buy-candidates")
+
+
 HANDLERS: dict[str, Callable[[Runtime, JobContext], object]] = {
+    "cash-check": _cash_check,
+    "buy-candidates": _buy_candidates,
+    "sync-portfolio": _sync_portfolio,
     "maintenance": _maintenance,
     "backup-offsite": _offsite,
     "ingest-morning": lambda rt, ctx: _pipeline(rt, ctx, MORNING_SOURCES),

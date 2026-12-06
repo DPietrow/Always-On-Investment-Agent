@@ -73,6 +73,10 @@ def build_parser() -> argparse.ArgumentParser:
     rn.add_argument("job", help="job name from the schedule, or 'recover'")
     rn.add_argument("--force", action="store_true", help="run even if not due today")
 
+    pf = sub.add_parser("portfolio", help="broker sync and Fidelity CSV import (taxable only)")
+    pf.add_argument("what", choices=["import-csv", "reconcile", "adoption", "scan"])
+    pf.add_argument("--target", choices=["live", "test"], default="live")
+
     tk = sub.add_parser("tasks", help="Task Scheduler definitions (P5.5; no registration)")
     tk.add_argument("what", choices=["list", "export"])
     tk.add_argument("--out", type=Path, help="export: folder for the XML files")
@@ -388,6 +392,71 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0 if status in ("success", "not-due", "skipped") else 1
 
 
+def _cmd_portfolio(args: argparse.Namespace) -> int:
+    """CSV files are read from the imports folder; file names are never printed or stored
+    (the History file name embeds the account number)."""
+    import psycopg
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.portfolio import CASH_TICKER
+    from agent.portfolio.fidelity_csv import load_history, load_positions
+    from agent.portfolio.importer import compare, import_history, latest_positions
+
+    cfg = load_config()
+    imports = Path.home() / ".investment-agent" / "imports"
+    alias = cfg.broker.taxable_alias
+    if args.what == "adoption":
+        from agent.portfolio.adoption import label_all
+
+        with psycopg.connect(db.role_dsn("evaluator", args.target, cfg)) as ev:
+            out = label_all(ev, alias, SystemClock().now(), cfg.policy.min_position_usd)
+        print("adoption labels added:", dict(out) or "none")
+        return 0
+    if args.what == "scan":
+        import re
+
+        from agent.portfolio.adoption import scan_for_account_numbers
+
+        # exact account numbers from import file names: used in memory only, never printed
+        needles = sorted(
+            {
+                m[1]
+                for f in imports.glob("*.csv")
+                if (m := re.search(r"Account_([A-Z]?\d{6,})", f.name))
+            }
+        )
+        with psycopg.connect(db.owner_dsn(args.target, cfg)) as owner:
+            hits = scan_for_account_numbers(owner, needles)
+        print(
+            f"account-number scan ({len(needles)} known number(s) + Fidelity format): "
+            + ("CLEAN" if not hits else f"FOUND in {hits}")
+        )
+        return 0 if not hits else 1
+    with psycopg.connect(db.role_dsn("broker_sync", args.target, cfg)) as conn:
+        if args.what == "import-csv":
+            files = sorted(imports.glob("History*.csv"))
+            added = sum(
+                import_history(conn, load_history(f), alias, SystemClock().now()) for f in files
+            )
+            print(f"history files: {len(files)}; transactions added: {added}")
+            return 0
+        pos_files = sorted(imports.glob("Portfolio_Positions*.csv"))
+        if not pos_files:
+            print("no positions export in the imports folder")
+            return 1
+        csv_pos = load_positions(pos_files[-1], cfg.broker.taxable_account_name)
+        issues = compare(latest_positions(conn, alias), csv_pos, CASH_TICKER)
+    print(
+        "reconcile newest positions export vs latest broker snapshot: "
+        + ("MATCH (every ticker and quantity)" if not issues else f"{len(issues)} issue(s)")
+    )
+    for i in issues:
+        print("  " + i)
+    return 0 if not issues else 1
+
+
 def _cmd_tasks(args: argparse.Namespace) -> int:
     from agent.schedule import tasks
 
@@ -596,6 +665,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "bot": _cmd_bot,
         "tasks": _cmd_tasks,
         "run": _cmd_run,
+        "portfolio": _cmd_portfolio,
         "backup": _cmd_backup,
         "index": _cmd_index,
         "eval": _cmd_eval,

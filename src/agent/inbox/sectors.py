@@ -63,6 +63,10 @@ def sector_etf(sic: int | None) -> str | None:
 
 TECH_ETFS = {"XLK", "SMH"}  # the policy's "technology sector" cap counts both
 
+# SEC filers that aren't operating companies: commodity trusts (GLD, SLV: 6221), investment
+# offices and unit investment trusts (6722, 6726). They are never stock picks.
+NON_OPERATING_SIC = {6221, 6722, 6726}
+
 # Everyday sector words an owner might use in a constraint -> SIC ranges. SEC industry
 # descriptions rarely use these words (defense companies are "Guided Missiles & Space ...").
 SECTOR_WORDS: dict[str, tuple[tuple[int, int], ...]] = {

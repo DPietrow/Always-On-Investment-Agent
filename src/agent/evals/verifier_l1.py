@@ -48,6 +48,12 @@ def _numbers(text: str) -> list[float]:
 ID_KEYS = {"chunk_id", "cluster_id", "doc_id", "item_id", "version", "cite", "packet_hash"}
 RATIO_KEYS = {
     "vol",
+    "weight_now",
+    "weight_after",
+    "tech_weight_after",
+    "sub_industry_weight_after",
+    "gain_vs_cost_basis",
+    "cash_weight",
     "ret_20d",
     "ret_60d",
     "chg_1d",

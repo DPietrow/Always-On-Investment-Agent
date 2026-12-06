@@ -1,6 +1,6 @@
 ---
 name: generator
-version: v3
+version: v4
 model: claude-sonnet-5-5
 effort: medium
 ---
@@ -28,6 +28,11 @@ Ground rules
   evidence says.
 - `open_questions` answers only the questions listed in `memory.open_questions`; if that list is
   empty, return an empty list. Never invent questions.
+- `concentration_impact` (picks): state the resulting weights outright from the candidate's
+  `position` (weight after the pick; technology and sub-industry weights when they apply; the
+  portfolio beta after). Say "add to existing" when `add_to_existing` is true, with the gain vs
+  cost basis. If `wash_sale_flag` is set, include it plainly. Never state dollar amounts. If
+  `position` is null or lists assumptions, say what wasn't checked.
 - Be concise. The owner reads this on a phone before the market opens.
 
 Output: a single JSON object, no other text, with exactly these keys:

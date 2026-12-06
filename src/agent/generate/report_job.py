@@ -81,16 +81,29 @@ def _post_with_retry(ctx, deps, parts, thread_name):
     raise last  # type: ignore[misc]
 
 
-def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
-    """Handler body for job ``report``. Returns the run_id (None when folded)."""
+BUY_MODEL = "claude-opus-5-5"
+
+
+def run_report(ctx: JobContext, deps: ReportDeps, kind: str = "report") -> int | None:
+    """Handler body for job ``report`` (returns the run_id; None when folded) and, with
+    ``kind="buy-candidates"``, the deeper Opus run the evening before a contribution date
+    (P6.5): no newsletter wait, no fold, picks allowed, posted for discussion."""
+    buy = kind == "buy-candidates"
     conn, clock = ctx.conn, ctx.clock
     day = clock.today()
-    if clock.now() >= at_et(day, *FOLD_AT):
+    if not buy and clock.now() >= at_et(day, *FOLD_AT):
         return None  # too late: folded into the next report / digest (Phase 5)
     cost_before = deps.llm.usage["cost_usd"]
     tokens_before = deps.llm.usage["tokens"]
     ctx.extra["usage"] = {"tokens": 0, "cost_usd": 0.0}  # this run's share, for job_runs
-    has_anchor = wait_for_newsletter(ctx, deps)
+    has_anchor = True if buy else wait_for_newsletter(ctx, deps)
+    prompt_override = None
+    if buy:
+        from dataclasses import replace
+
+        from agent.llm import load_prompt
+
+        prompt_override = replace(load_prompt("generator"), model=BUY_MODEL, effort="high")
     now = clock.now()
     packet = build_packet(conn, deps.cfg, deps.embedder, now, day)
     store_packet(conn, packet, now)
@@ -102,18 +115,20 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
 
     checks: list[Check] = []
     try:
-        report, prompt = generate(deps.llm, packet)
+        report, prompt = generate(deps.llm, packet, prompt_override, buy_run=buy)
         if deps.verify:
             checks = deps.verify(report, packet)
             if not l1.passed(checks):  # P3.5: one regeneration with the failures fed back
-                report, prompt = generate(deps.llm, packet, feedback=l1.feedback(checks))
+                report, prompt = generate(
+                    deps.llm, packet, prompt_override, buy_run=buy, feedback=l1.feedback(checks)
+                )
                 checks = deps.verify(report, packet)
     except GeneratorError as e:
         record_share()
-        _log(deps, f"⚠️ Report {day}: generation failed, nothing posted ({e}).")
+        _log(deps, f"⚠️ {kind} {day}: generation failed, nothing posted ({e}).")
         raise
     record_share()
-    late = clock.now() > at_et(day, *LATE_AFTER)
+    late = not buy and clock.now() > at_et(day, *LATE_AFTER)
     parts = render(
         report,
         packet,
@@ -122,11 +137,18 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
         simulated=ctx.mode == "simulated",
         warning=None if l1.passed(checks) else l1.feedback(checks),
     )
+    # P6.3: broker trades the owner didn't mention get one deterministic question line.
+    from agent.portfolio import reconcile
+
+    question_ids, question = ([], None) if buy else reconcile.report_questions(conn)
+    if question:
+        parts.append(question)
     run_id = conn.execute(
         """INSERT INTO agent.runs (job_name, run_date, mode, prompt_version, model,
                packet_hash, report_text, tokens_in, tokens_out, cost_usd, created_at)
-           VALUES ('report', %s, %s, %s, %s, %s, %s, NULL, NULL, %s, %s) RETURNING run_id""",
+           VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, NULL, %s, %s) RETURNING run_id""",
         (
+            kind,
             day,
             ctx.mode,
             prompt.version,
@@ -146,7 +168,8 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
         conn.commit()
     try:
         tag = "[SIM] " if ctx.mode == "simulated" else ""
-        posted = _post_with_retry(ctx, deps, parts, f"{tag}Report {day} · run {run_id}")
+        title = "Buy candidates" if buy else "Report"
+        posted = _post_with_retry(ctx, deps, parts, f"{tag}{title} {day} · run {run_id}")
     except OutboxError as e:
         _log(
             deps,
@@ -170,8 +193,10 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
             posted_at,
         ),
     )
+    reconcile.mark_mentioned(conn, question_ids, posted_at)
     record_recommendations(conn, run_id, report, packet, posted_at, prompt.version)
-    record_control(conn, packet, posted_at, ctx.mode, deps.cfg.policy.picks_per_period[1])
+    if not buy:
+        record_control(conn, packet, posted_at, ctx.mode, deps.cfg.policy.picks_per_period[1])
     conn.commit()
     return run_id
 

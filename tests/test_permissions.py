@@ -45,6 +45,7 @@ AGENT = [
     "agent.schedule_slots",
     "agent.away_periods",
     "agent.packets",
+    "agent.trade_claims",
 ]
 ALL_TABLES = ["raw.documents", *CORE, *TEXT, *AGENT]
 
@@ -67,6 +68,8 @@ EXPECTED: dict[str, dict[str, set[str]]] = {
     "broker_sync": {
         "core.broker_positions": RIU,
         "core.broker_txns": RIU,
+        "agent.trade_claims": RIU,
+        "agent.contribution_periods": RIU,
         **JOB_LOG,
     },
     "agent_reader": {
@@ -82,10 +85,13 @@ EXPECTED: dict[str, dict[str, set[str]]] = {
         "agent.memory_items": RI,
         "agent.away_periods": RI,
         "agent.packets": RI,
+        "agent.trade_claims": RI,  # + UPDATE (status, resolved_at) only: see below
         **JOB_LOG,
     },
     "evaluator": {
         "core.prices_daily": R,
+        "core.broker_txns": R,  # P6.6 adoption labels
+        "core.broker_positions": R,
         **{t: R for t in AGENT},
         "agent.verifier_scores": RI,
         "agent.adoption": RI,
@@ -307,3 +313,21 @@ def test_only_backup_reads_all_data(conn):
     }
     assert members <= {"backup", "agent_owner"}
     assert "backup" in members
+
+
+def test_reader_updates_only_claim_status(conn):
+    cols = {
+        c: conn.execute(
+            "SELECT has_column_privilege('agent_reader', 'agent.trade_claims', %s, 'UPDATE')",
+            (c,),
+        ).fetchone()[0]
+        for c in ("status", "resolved_at", "ticker", "side", "txn_id", "source")
+    }
+    assert cols == {
+        "status": True,
+        "resolved_at": True,
+        "ticker": False,
+        "side": False,
+        "txn_id": False,
+        "source": False,
+    }

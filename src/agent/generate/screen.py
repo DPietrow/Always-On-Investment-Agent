@@ -22,7 +22,7 @@ import numpy as np
 import psycopg
 
 from agent.config import PolicyConfig
-from agent.inbox.sectors import sector_word_matches
+from agent.inbox.sectors import NON_OPERATING_SIC, sector_word_matches
 
 MIN_WEEKS = 52
 MIN_DAYS = 200
@@ -49,6 +49,7 @@ class ScreenResult:
     reasons: list[str] = field(default_factory=list)
     score: float = 0.0
     signals: list[dict] = field(default_factory=list)
+    sic: int | None = None
 
 
 def _prices(conn, ticker, as_of: dt.datetime, since: dt.date):
@@ -98,6 +99,18 @@ def compute_metrics(conn, ticker: str, spy_weekly: dict, as_of: dt.datetime) -> 
 
     _ = closes
     return Metrics(_round(beta), _round(vol), _round(ret(20)), _round(ret(60)), len(daily))
+
+
+def hard_limit_reasons(m: Metrics, policy: PolicyConfig) -> list[str]:
+    """Hard caps (inclusive: exactly at a cap passes). Missing history fails closed."""
+    if m.beta is None or m.vol is None:
+        return ["insufficient price history for beta/volatility"]
+    reasons = []
+    if m.beta > policy.beta_cap:
+        reasons.append(f"beta {m.beta:.2f} above cap {policy.beta_cap}")
+    if m.vol > policy.vol_cap:
+        reasons.append(f"volatility {m.vol:.0%} above cap {policy.vol_cap:.0%}")
+    return reasons
 
 
 def _round(x: float | None, nd: int = 4) -> float | None:
@@ -198,24 +211,17 @@ def screen(
     )
     results = []
     for t in sorted(set(tickers)):
-        if t not in profiles:
-            continue  # not an operating company (fund/ETF/unknown): never a pick candidate
+        if t not in profiles or profiles[t][3] in NON_OPERATING_SIC:
+            continue  # not an operating company (fund/ETF/trust/unknown): never a pick
         name, etf, desc, sic = profiles[t]
         m = compute_metrics(conn, t, spy_weekly, as_of)
-        reasons = []
-        if m.beta is None or m.vol is None:
-            reasons.append("insufficient price history for beta/volatility")
-        else:
-            if m.beta > policy.beta_cap:
-                reasons.append(f"beta {m.beta:.2f} above cap {policy.beta_cap}")
-            if m.vol > policy.vol_cap:
-                reasons.append(f"volatility {m.vol:.0%} above cap {policy.vol_cap:.0%}")
+        reasons = hard_limit_reasons(m, policy)
         for c in constraints:
             v = _constraint_violation(c, t, etf, desc, m, sic)
             if v:
                 reasons.append(v)
         sigs = latest_signals(conn, t, as_of)
-        r = ScreenResult(t, name, etf, m, not reasons, reasons, signals=sigs)
+        r = ScreenResult(t, name, etf, m, not reasons, reasons, signals=sigs, sic=sic)
         if r.passed:
             r.score = score(m, sigs, float(tailwinds.get(etf, 0) or 0), policy)
         results.append(r)
