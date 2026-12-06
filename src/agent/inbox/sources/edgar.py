@@ -135,6 +135,10 @@ class EdgarFilings:
         self.skipped: list[str] = []
 
     def bind(self, conn: psycopg.Connection) -> None:
+        if self.end is None:  # live runs add the discovery universe; backfills are exact
+            from agent.inbox.discovery import expand
+
+            self.tickers = expand(conn, self.tickers)
         self._ciks = dict(
             conn.execute(
                 "SELECT ticker, cik FROM core.securities WHERE ticker = ANY(%s)", (self.tickers,)

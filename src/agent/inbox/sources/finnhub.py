@@ -62,6 +62,12 @@ class FinnhubSource:
         self.start, self.end = start, end
         self.skipped: list[str] = []
 
+    def bind(self, conn: psycopg.Connection) -> None:
+        if self.end is None:  # live runs add the discovery universe; backfills are exact
+            from agent.inbox.discovery import expand
+
+            self.tickers = expand(conn, self.tickers)
+
     def _get(self, path: str, **params):
         return self.http.get_json(
             f"{BASE}{path}", params=params, headers={"X-Finnhub-Token": self.token}

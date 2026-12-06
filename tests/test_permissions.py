@@ -23,6 +23,7 @@ CORE = [
     "core.securities",
     "core.company_profile",
     "core.listings",
+    "core.universe_members",
     "core.events",
     "core.broker_positions",
     "core.broker_txns",

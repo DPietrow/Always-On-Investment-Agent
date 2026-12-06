@@ -20,7 +20,7 @@ from agent.schedule import checks, slots
 from agent.schedule.jobs import JOBS, JobSpec
 
 MORNING_SOURCES = ("fred", "finnhub")
-EVENING_SOURCES = ("sec-tickers", "tiingo-prices", "edgar", "finnhub", "roic")
+EVENING_SOURCES = ("sec-tickers", "etf-holdings", "tiingo-prices", "edgar", "finnhub", "roic")
 NEWSLETTER_SOURCES = ("gmail",)
 LOG_ROLE = {  # connection role for each job's run_job log (and its main work)
     "maintenance": "scheduler",

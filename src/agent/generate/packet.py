@@ -276,7 +276,12 @@ def portfolio_checks(conn, cfg: AppConfig, results: list[ScreenResult], as_of: d
 def build_packet(
     conn: psycopg.Connection, cfg: AppConfig, embedder, as_of: dt.datetime, run_date: dt.date
 ) -> Packet:
-    results = screen(conn, cfg.universe.tickers, as_of, cfg.policy)
+    from agent.inbox.discovery import expand
+
+    universe = expand(
+        conn, cfg.universe.tickers, as_of, getattr(cfg.universe, "discovery_top_n", None)
+    )
+    results = screen(conn, universe, as_of, cfg.policy)
     port_ctx, checks_by_ticker = portfolio_checks(conn, cfg, results, as_of)
     for r in results:  # P6.4: concentration / portfolio-beta limits exclude a candidate too
         pc = checks_by_ticker.get(r.ticker)

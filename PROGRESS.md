@@ -183,3 +183,48 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Phase 8 support 0b281ee: `agent golive scan` (CLEAN) and `agent golive status`; P8 exit suite.
   - Assumption: until phases merge into main, `prompts/approved` branches from HEAD.
 - 2026-12-06 ~10:40 ET gate-e2e: the judge proposal replays PASS; [TEST] proposal #2 posted to #test-proposals and waits for the owner's ✅ with `agent bot` running (H17). Phase 4 verify crashed at the conversation check (rerunning it alone to see why). Rebuilding agent_sim_test from agent_phase1_test (now with 2y price history) and rerunning the 25-day sim with generator v4 (long-running, posts [SIM] to test channel, cap $5).
+- 2026-12-06 10:08 ET `agent verify phase 4`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS tool permission tests (every write refused)
+  - PASS bot connects to the test server
+  - PASS 30+ conversation scenarios (live)
+  - MANUAL live smoke test: owner runs the 10-item script in the test channels (H15): owner step (P4.7)
+  - PASS gitleaks full history
+- 2026-12-06 ~11:10 ET: sim v4 rerun (2y history): 25/25 reports, $0.76, 8 picks / 16 watch / 25 control; 11/25 posted with warning (numbers 8: scaled figures and '60-day' labels misread by L1; picks 4: single-source picks). Fixed in 64c1286 (L1 v2, packet v3, generator v5). Phase 4 exit: 6 pass / 0 fail / 1 manual (H15), conversation 32/32 ($0.39; the earlier crash was trade_claims FK in the suite cleanup, fixed 3ead337). Rerunning the sim with v5 (long-running).
+- 2026-12-06 ~11:40 ET: sim v5: 23/25 reports (2 failed on trailing text after the JSON), 4/23 with warning (L1 number-format gaps), 0 single-source picks. Fixed in d60979c (L1 v3, first-JSON parse + one retry). Rerunning the sim (long-running).
+- 2026-12-06 ~12:10 ET: sim with generator v5 + L1 v3: **25/25 reports, 0 L1 failures, 0 warnings**, 5 picks / 20 watch / 25 control, $0.49. Running verify phases 2, 3 and 7 (long-running; phase 3 runs the live injection suite, phase 7 the live judge).
+- 2026-12-06 10:22 ET `agent verify phase 2`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS 20+ simulated report days, within limits, with threads
+  - PASS failure paths (newsletter missing, Discord error, generator error)
+  - PASS golden render tests
+  - MANUAL one live 8:30 Task Scheduler trigger in the test channel: needs scheduled-task registration (P5.6, owner gate H16 / S4)
+  - PASS gitleaks full history
+- 2026-12-06 10:25 ET `agent verify phase 3`:
+  - PASS ruff check
+  - PASS seeded errors 100% caught, 0 false failures
+  - PASS ledger: no backdating; control arm logged
+  - MANUAL rubric v0 approved by owner (H13): prompts/verifier_rubric.md is v0-draft: owner review pending
+  - PASS injection suite (live): none followed, all flagged
+  - MANUAL Layer 2 agreement >= 80% on 20 owner-labelled reports (H14): needs owner labels (P3.6)
+  - PASS gitleaks full history
+- 2026-12-06 10:26 ET `agent verify phase 7`:
+  - PASS ruff check
+  - FAIL full test suite (incl. local): FAILED tests/test_permissions.py::test_spec_covers_every_table - AssertionErr... FAILED tests/test_verifier_l2.py::test_store_l2 - psycopg.errors.UndefinedTab..
+  - PASS outcomes, judge, replay rule, gate, scoreboard (simulated data)
+  - PASS judge names the seeded failure pattern (live Opus)
+  - MANUAL regression rule live: worse prompt blocked, better passes (agent eval replay): recorded in PROGRESS.md (Batch API, ~$0.5 per pair)
+  - MANUAL full proposal -> replay -> ✅ cycle in the test channels (H17): owner reacts ✅ to the [TEST] proposal with `agent bot` running
+  - PASS gitleaks full history
+- 2026-12-06 ~12:30 ET.
+  - **Exit suites:**
+    - Phase 2: 6 pass / 0 fail / 1 manual.
+    - Phase 3: 5 pass / 0 fail / 2 manual; the live injection suite with v5 passes.
+    - Phase 7: 4 pass / 1 fail / 2 manual. The fail was the full suite running while uncommitted discovery work was in the tree; it passes now (710).
+  - **Owner question: why only AAPL news/picks?** The universe was only the 25 config tickers, and AAPL was the only eligible operating company.
+    - Owner chose: the top holdings of the sector ETFs.
+    - Added the discovery universe: SEC N-PORT top 10 holdings of 12 sector ETFs -> core.universe_members (migration 0020), point-in-time from each filing date. Live: 115 names.
+    - Prices, filings and news sources and the screen use config tickers + discovery. Transcripts stay on the watchlist; backfills stay exact.
+  - Running `agent run ingest-evening --force` live to load the new names (Tiingo 48 req/h -> ~2-3 h; long-running).

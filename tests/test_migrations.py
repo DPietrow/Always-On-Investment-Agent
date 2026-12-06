@@ -23,6 +23,7 @@ EXPECTED = {
     "core.securities": "ticker cik name available_at",
     "core.company_profile": "ticker sic sic_description sector_etf available_at",
     "core.listings": "ticker first_date source available_at",
+    "core.universe_members": "etf ticker weight rank reporting_period available_at",
     "agent.packets": "packet_hash run_date as_of body created_at",
     "agent.shadow_outcomes": (
         "run_id ticker horizon benchmark ticker_return benchmark_return excess measured_at"
