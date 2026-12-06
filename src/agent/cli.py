@@ -34,6 +34,11 @@ def build_parser() -> argparse.ArgumentParser:
     ing.add_argument("--from", dest="start", type=_date)
     ing.add_argument("--to", dest="end", type=_date)
 
+    idx = sub.add_parser("index", help="chunk, tag and embed documents that have no chunks")
+    idx.add_argument("--target", choices=["test", "live"], default="test")
+    idx.add_argument("--limit", type=int, default=500)
+    idx.add_argument("--no-llm", action="store_true", help="rules-only tagging (no Haiku calls)")
+
     auth = sub.add_parser("auth", help="one-time OAuth consent flows")
     auth.add_argument("service", choices=["gmail"])
 
@@ -103,6 +108,35 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     skipped = getattr(source, "skipped", None)
     if skipped:
         print(f"  skipped (unknown to source): {len(skipped)}")
+    return 0 if result.status == "success" else 1
+
+
+def _cmd_index(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.inbox.embed import Embedder
+    from agent.inbox.index import IndexStats, run_index
+    from agent.inbox.tagging import LLMResolver, Universe
+    from agent.jobs import JobContext
+    from agent.llm import AnthropicLLM
+
+    cfg = load_config()
+    clock = SystemClock()
+    stats = IndexStats()
+    with psycopg.connect(db.owner_dsn(args.target, cfg)) as conn:
+        uni = Universe.from_db(conn, prior=cfg.universe.tickers)
+        resolver = None if args.no_llm else LLMResolver(AnthropicLLM(), conn, clock)
+        result = run_index(
+            JobContext(conn, clock, "live"), Embedder(), uni, resolver, args.limit, stats
+        )
+    cost = f" llm_calls={resolver.calls} cost=${resolver.cost_usd:.4f}" if resolver else ""
+    print(
+        f"index: {result.status} documents={stats.documents} chunks={stats.chunks} "
+        f"tags={stats.tagged}{cost}" + (f" error={result.error}" if result.error else "")
+    )
     return 0 if result.status == "success" else 1
 
 
@@ -224,6 +258,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "ingest": _cmd_ingest,
         "contract": _cmd_contract,
         "auth": _cmd_auth,
+        "index": _cmd_index,
     }
     return handlers[args.command](args)
 
