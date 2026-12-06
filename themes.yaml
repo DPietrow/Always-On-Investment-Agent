@@ -1,0 +1,17 @@
+# Theme seed (project plan 5.5). Each theme is matched against transcript and filing chunks;
+# rising counts in management commentary are reported as early macro signals. The owner can
+# add themes via #chat (memory items); this file is the starting list. Phrases are matched as
+# full-text phrases (case-insensitive, stemmed).
+themes:
+  grid-power-shortage: ["power shortage", "grid capacity", "interconnection queue", "power demand"]
+  data-center-capex: ["data center capex", "data center buildout", "hyperscaler capex", "data center demand"]
+  ai-inference: ["inference demand", "AI inference", "accelerator demand"]
+  nuclear-restart: ["nuclear restart", "small modular reactor", "nuclear power purchase"]
+  glp1-demand: ["GLP-1", "obesity drug", "weight loss drug"]
+  tariff-pass-through: ["tariff", "pass through costs", "price increases to offset"]
+  reshoring: ["reshoring", "onshoring", "domestic manufacturing"]
+  copper-supply: ["copper supply", "copper deficit", "copper prices"]
+  consumer-trade-down: ["trade down", "value-seeking consumer", "consumer softness"]
+  defense-spending: ["defense spending", "defense budget", "munitions demand"]
+  rate-cuts: ["rate cuts", "lower interest rates", "easing cycle"]
+  cybersecurity-demand: ["cybersecurity spending", "security budgets", "threat landscape"]

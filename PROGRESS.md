@@ -26,7 +26,7 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 | H2 Windows prereqs | done 2026-12-05 (`CREATE EXTENSION vector` OK, pgvector 0.8.2) | pwsh 7.7.0, Ollama 0.40.21 + `qwen3-embedding:0.6b`, gitleaks 8.30.1 installed. PG17 `listen_addresses='localhost'` (backup `postgresql.conf.bak-20261205`), pg_hba already scram-sha-256 localhost-only. PG16/PG18 untouched (still `'*'`) |
 | H3 Postgres admin credential | done 2026-12-05 | Owner didn't know the `postgres` password, so a dedicated superuser **`agent_owner`** was created (owner ran the script; temporary 127.0.0.1 trust window, pg_hba restored byte-identical). Random password in Credential Manager `investment-agent/pg-owner`. `postgres` role untouched. Config must use user `agent_owner`, host 127.0.0.1, port 5434 |
 | H4 Anthropic key | done 2026-12-06 | Key valid; one-call test on claude-haiku-5-5 OK (~$0.000003). Owner to confirm a monthly spend limit is set in the Console |
-| H5 Data API keys + SEC UA | done 2026-12-06 | FRED, Finnhub, roic.ai and Tiingo keys valid. Tiingo returns adjusted EOD history for SPY, SMH, AAPL; it returned 10 rows for 2026-11-20..12-05 where 11 trading days are expected, so check in P1.3's gap test. SEC accepted the owner's User-Agent, which the owner entered in config.yaml |
+| H5 Data API keys + SEC UA | done 2026-12-06 | FRED, Finnhub, roic.ai and Tiingo keys valid. Tiingo returns adjusted EOD history for SPY, SMH, AAPL (10 rows for 2026-11-20..12-05 = all 10 trading days; Dec 5 2026 is a Saturday, so the earlier '11 expected' note was a counting error). SEC accepted the owner's User-Agent, which the owner entered in config.yaml |
 | H6 Gmail | done 2026-12-06 (consent itself happens at P1.7 via `agent auth gmail`) | Owner chose GitHub Pages: public repo `DPietrow/DPietrow.github.io` (S4-approved) serves home, privacy and terms pages; Branding links + authorized domain `dpietrow.github.io` saved; app **In production** (External, unverified, personal use). Desktop client JSON at `secrets\gmail_client.json` (type installed, redirect http://localhost) |
 | H7 Discord | done 2026-12-06 (the "hello" post waits for S4 approval) | Owner decision: **one server (Warroom)** instead of test + real. Token valid, Public Bot off, Message Content intent on. Bot is in Warroom; #daily-report, #chat, #proposals and #log are all visible with View, Send, History, Reactions, Create Public Threads and Send in Threads. Bot role can also @everyone; code will set `allowed_mentions` to none. IDs mapped in config.yaml |
 | H8 SnapTrade | done 2026-12-06 | Fidelity connected through the SnapTrade portal with connection type **read**. One account visible: `display_name` "Individual", investment, not paper, initial sync complete. Fields to never store or log: `masked_account_number`, `institution_account_id` |
@@ -50,6 +50,7 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 | Phase | Spend (USD) |
 |---|---|
 | 0 | 0.00 (H4 key test ~$0.000003) |
+| 1 | ~0.0001 so far (tagger live check) |
 
 ## Log
 - 2026-12-05 P0.1 started.
@@ -69,4 +70,6 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - PASS setup idempotent
   - PASS fresh-clone setup + tests
   - MANUAL CI green on GitHub: private repo: confirm the latest build/phase-* run in GitHub Actions (builder checks it in the browser and records the result in PROGRESS.md)
+- 2026-12-06 P1.1 b8fe760, P1.2 548c041, P1.3 69cb23a, P1.5 c75ba99, P1.6 2920908, P1.4 fcd6069, P1.7 44c8fce (Gmail consent pending owner), P1.8 5d58e90, P1.9 4abde47. Live contract tests pass: fred, tiingo-prices, finnhub, roic, edgar. Started long-running historical ingest into live `agent` DB (sec-tickers, fred, tiingo, finnhub, roic, edgar, then index) from history_start 2023-01-01; log in the session scratchpad (live_ingest.log).
+- 2026-12-06 Push of main + tag phase-0-complete was blocked by the Claude Code auto-mode classifier (the allow rule covers only build/*). main and the tag stay local; owner can run: git push origin main phase-0-complete
 - 2026-12-06 CI: run #3 failed (Linux didn't expand `%USERPROFILE%` in backup paths; fixed in code); **run #4 green on a49178d** (lint, test with pgvector service, gitleaks full history), confirmed in the browser. Phase 0 exit: all checks pass. The clean-Windows-user check was approximated with a fresh clone plus tests (a real clean user needs admin rights and owner consent); the owner may run `scripts/windows/setup.ps1` under a new user later. **Phase 0 complete.**

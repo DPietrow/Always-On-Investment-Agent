@@ -20,11 +20,12 @@ CORE = [
     "core.macro_obs",
     "core.insider_txns",
     "core.estimates_snap",
+    "core.securities",
     "core.events",
     "core.broker_positions",
     "core.broker_txns",
 ]
-TEXT = ["text.documents", "text.doc_tickers", "text.chunks"]
+TEXT = ["text.documents", "text.doc_tickers", "text.chunks", "text.tag_cache"]
 AGENT = [
     "agent.signals",
     "agent.runs",

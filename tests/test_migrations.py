@@ -13,12 +13,14 @@ pytestmark = pytest.mark.db
 EXPECTED = {
     "raw.documents": "raw_id source external_id url fetched_at available_at content_hash payload "
     "payload_path",
-    "core.prices_daily": "ticker date open high low close adj_close volume source available_at",
+    "core.prices_daily": "ticker date open high low close adj_close volume source available_at "
+    "div_cash split_factor",
     "core.fundamentals": "ticker period_end metric value unit filed_at raw_id available_at",
     "core.macro_obs": "series_id obs_date value realtime_start available_at",
     "core.insider_txns": "txn_id ticker insider role txn_date code shares price filed_at raw_id "
     "dedupe_key available_at",
     "core.estimates_snap": "ticker as_of metric period consensus n_analysts available_at",
+    "core.securities": "ticker cik name available_at",
     "core.events": "event_id ticker event_type event_date known_at payload dedupe_key available_at",
     "core.broker_positions": "as_of account_alias ticker quantity cost_basis market_value "
     "available_at",
@@ -28,6 +30,7 @@ EXPECTED = {
     "trust_tier cluster_id",
     "text.doc_tickers": "doc_id ticker relevance",
     "text.chunks": "chunk_id doc_id seq section speaker header body tsv embedding embed_model",
+    "text.tag_cache": "text_hash model prompt_version result created_at",
     "agent.signals": "signal_id ticker signal_type value as_of available_at evidence_ids",
     "agent.runs": "run_id job_name run_date mode prompt_version model packet_hash report_text "
     "tokens_in tokens_out cost_usd created_at",

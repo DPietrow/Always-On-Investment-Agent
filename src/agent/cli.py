@@ -28,6 +28,44 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("setup", help="idempotent machine setup (folders, config, DBs, roles, model)")
 
+    ing = sub.add_parser("ingest", help="fetch one source now (live clock)")
+    ing.add_argument("source")
+    ing.add_argument("--target", choices=["test", "live"], default="test")
+    ing.add_argument("--from", dest="start", type=_date)
+    ing.add_argument("--to", dest="end", type=_date)
+
+    idx = sub.add_parser("index", help="chunk, tag and embed documents that have no chunks")
+    idx.add_argument("--target", choices=["test", "live"], default="test")
+    idx.add_argument("--limit", type=int, default=500)
+    idx.add_argument("--no-llm", action="store_true", help="rules-only tagging (no Haiku calls)")
+
+    bf = sub.add_parser(
+        "backfill", help="load a historical window, replay the pipeline (sim clock)"
+    )
+    bf.add_argument("--from", dest="start", required=True, type=_date)
+    bf.add_argument("--to", dest="end", required=True, type=_date)
+    bf.add_argument("--target", choices=["test", "live"], default="test")
+    bf.add_argument(
+        "--sources",
+        default=",".join(["sec-tickers", "fred", "tiingo-prices", "finnhub", "roic", "edgar"]),
+    )
+    bf.add_argument("--no-llm", action="store_true")
+
+    gp = sub.add_parser("gaps", help="gap check against the trading calendar")
+    gp.add_argument("--from", dest="start", required=True, type=_date)
+    gp.add_argument("--to", dest="end", required=True, type=_date)
+    gp.add_argument("--target", choices=["test", "live"], default="test")
+
+    ev = sub.add_parser("eval", help="golden sets and metrics")
+    ev.add_argument("what", choices=["golden-export", "retrieval", "tagging"])
+    ev.add_argument("--target", choices=["test", "live"], default="live")
+
+    auth = sub.add_parser("auth", help="one-time OAuth consent flows")
+    auth.add_argument("service", choices=["gmail"])
+
+    con = sub.add_parser("contract", help="live contract test: one real call, schema checked")
+    con.add_argument("source", help="source name, or 'all'")
+
     ver = sub.add_parser("verify", help="run a phase exit suite")
     ver_sub = ver.add_subparsers(dest="verify_command", metavar="<what>", required=True)
     ver_phase = ver_sub.add_parser("phase", help="phase exit checks (BUILD_PLAN Part D)")
@@ -66,6 +104,188 @@ def _cmd_setup(args: argparse.Namespace) -> int:
     else:
         print("setup: no changes (everything already in place)")
     return 0
+
+
+def _cmd_ingest(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.inbox.sources import IngestStats, ingest
+    from agent.inbox.sources.registry import build
+    from agent.jobs import JobContext
+
+    cfg = load_config()
+    clock = SystemClock()
+    source = build(args.source, cfg, clock, args.start, args.end)
+    stats = IngestStats()
+    with psycopg.connect(db.owner_dsn(args.target, cfg)) as conn:
+        result = ingest(source, JobContext(conn, clock, "live"), stats)
+    print(
+        f"{args.source}: {result.status} fetched={stats.fetched} stored={stats.stored} "
+        f"duplicates={stats.duplicates}" + (f" error={result.error}" if result.error else "")
+    )
+    skipped = getattr(source, "skipped", None)
+    if skipped:
+        print(f"  skipped (unknown to source): {len(skipped)}")
+    return 0 if result.status == "success" else 1
+
+
+def _cmd_index(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.inbox.embed import Embedder
+    from agent.inbox.index import IndexStats, run_index
+    from agent.inbox.tagging import LLMResolver, Universe
+    from agent.jobs import JobContext
+    from agent.llm import AnthropicLLM
+
+    cfg = load_config()
+    clock = SystemClock()
+    stats = IndexStats()
+    with psycopg.connect(db.owner_dsn(args.target, cfg)) as conn:
+        uni = Universe.from_db(conn, prior=cfg.universe.tickers)
+        resolver = None if args.no_llm else LLMResolver(AnthropicLLM(), conn, clock)
+        result = run_index(
+            JobContext(conn, clock, "live"), Embedder(), uni, resolver, args.limit, stats
+        )
+    cost = f" llm_calls={resolver.calls} cost=${resolver.cost_usd:.4f}" if resolver else ""
+    print(
+        f"index: {result.status} documents={stats.documents} chunks={stats.chunks} "
+        f"tags={stats.tagged}{cost}" + (f" error={result.error}" if result.error else "")
+    )
+    return 0 if result.status == "success" else 1
+
+
+def _cmd_backfill(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db, migrate
+    from agent.clock import SystemClock
+    from agent.config import load_config
+    from agent.inbox.embed import Embedder
+    from agent.inbox.sources.registry import build
+    from agent.inbox.tagging import LLMResolver, Universe
+    from agent.llm import AnthropicLLM
+    from agent.sim.backfill import backfill
+
+    cfg = load_config()
+    dsn = db.owner_dsn(args.target, cfg)
+    db.ensure_database(dsn)
+    with psycopg.connect(dsn) as conn:
+        migrate.migrate(conn)
+        sources = {
+            n: build(n, cfg, SystemClock(), args.start, args.end)
+            for n in args.sources.split(",")
+            if n
+        }
+        resolver = None if args.no_llm else LLMResolver(AnthropicLLM(), conn, SystemClock())
+        report = backfill(
+            conn,
+            sources,
+            args.start,
+            args.end,
+            cfg.universe.tickers,
+            Embedder(),
+            lambda c: Universe.from_db(c, prior=cfg.universe.tickers),
+            resolver,
+        )
+    for name, stats in report.ingested.items():
+        print(
+            f"  {name:<14} {report.statuses[name]:<10} fetched={stats.fetched} "
+            f"stored={stats.stored} duplicates={stats.duplicates}"
+        )
+    print(
+        f"  index: documents={report.index.documents} chunks={report.index.chunks} "
+        f"tags={report.index.tagged}; signal days={report.signal_days}"
+    )
+    if resolver:
+        print(f"  llm: calls={resolver.calls} cost=${resolver.cost_usd:.4f}")
+    bad = [n for n, s in report.statuses.items() if not s.startswith("success")]
+    for f in report.replay_failures:
+        print(f"  replay failure: {f}")
+    return 1 if bad or report.replay_failures else 0
+
+
+def _cmd_gaps(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db
+    from agent.config import load_config
+    from agent.inbox import gaps
+
+    cfg = load_config()
+    with psycopg.connect(db.owner_dsn(args.target, cfg)) as conn:
+        pg = gaps.price_gaps(conn, cfg.universe.tickers, args.start, args.end)
+        fg = gaps.fred_gaps(conn, args.start, args.end)
+        missing_avail = gaps.rows_without_available_at(conn)
+    for name, days in {**pg, **fg}.items():
+        print(f"  GAP {name}: {len(days)} days, e.g. {', '.join(map(str, days[:5]))}")
+    print(
+        f"gaps: prices {len(pg)} tickers, fred {len(fg)} series; rows without available_at: "
+        f"{missing_avail}"
+    )
+    return 1 if pg or fg or missing_avail else 0
+
+
+def _cmd_eval(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.evals import golden
+    from agent.inbox.embed import Embedder
+
+    out = golden.labels_dir()
+    as_of = SystemClock().now()
+    if args.what == "tagging":
+        precision, n = golden.tagging_precision(out / golden.TAGGING_FILE)
+        print(f"tagging precision {precision:.3f} on {n} labels (target >= 0.95)")
+        return 0 if precision >= 0.95 else 1
+    with psycopg.connect(db.owner_dsn(args.target)) as conn:
+        if args.what == "golden-export":
+            r = golden.export_retrieval_candidates(conn, Embedder(), as_of, out)
+            t = golden.export_tagging_sample(conn, out)
+            print(f"wrote {r} and {t} (fill in the last column, then run agent eval ...)")
+            return 0
+        recall = golden.recall_at_k(conn, Embedder(), as_of, out / golden.RETRIEVAL_FILE)
+    print(f"retrieval recall@8 {recall:.3f} (target >= 0.80)")
+    return 0 if recall >= 0.80 else 1
+
+
+def _cmd_auth(args: argparse.Namespace) -> int:
+    from agent.config import agent_home
+    from agent.inbox.sources.gmail import authorize
+
+    client_file = agent_home() / "secrets" / "gmail_client.json"
+    if not client_file.is_file():
+        print(f"missing {client_file} (Google Cloud OAuth client, type Desktop app)")
+        return 1
+    print("A browser window opens for Google consent (read-only Gmail).")
+    authorize(str(client_file))
+    print("Gmail token stored in Credential Manager (investment-agent/gmail-token).")
+    return 0
+
+
+def _cmd_contract(args: argparse.Namespace) -> int:
+    from agent.config import load_config
+    from agent.inbox import contracts
+
+    cfg = load_config()
+    contracts._load_all()
+    names = sorted(contracts.CONTRACTS) if args.source == "all" else [args.source]
+    failed = 0
+    for name in names:
+        try:
+            print(f"[PASS] {name}: {contracts.run(name, cfg)}")
+        except Exception as e:
+            failed += 1
+            print(f"[FAIL] {name}: {type(e).__name__}: {e}")
+    return 1 if failed else 0
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
@@ -152,6 +372,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "sim": _cmd_sim,
         "setup": _cmd_setup,
         "verify": _cmd_verify,
+        "ingest": _cmd_ingest,
+        "contract": _cmd_contract,
+        "auth": _cmd_auth,
+        "index": _cmd_index,
+        "eval": _cmd_eval,
+        "backfill": _cmd_backfill,
+        "gaps": _cmd_gaps,
     }
     return handlers[args.command](args)
 

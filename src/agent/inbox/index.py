@@ -1,0 +1,131 @@
+"""Text pipeline job (P1.9): for every document without chunks -> extract text from the raw
+payload -> tag tickers -> chunk with context headers -> embed -> write text.chunks.
+
+Runs as job ``index-text`` (lock + job_runs logging). LLM tagging and embeddings are injected
+so tests and CI need neither Ollama nor the API.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+import psycopg
+
+from agent.inbox import chunking
+from agent.inbox.embed import Embedder
+from agent.inbox.sources.gmail import clean_text, message_html, sender_name
+from agent.inbox.sources.roic import parse_turns
+from agent.inbox.tagging import Resolver, Universe, store_tags, tag_text
+from agent.jobs import JobContext, run_job
+
+JOB = "index-text"
+
+
+@dataclass
+class IndexStats:
+    documents: int = 0
+    chunks: int = 0
+    tagged: int = 0
+
+
+def document_chunks(row: dict) -> tuple[str, list[chunking.Chunk]]:
+    """(full text for tagging, chunks) for one text.documents row joined with its raw payload."""
+    body = row["payload"]
+    tickers = row["tickers"] or []
+    ticker = tickers[0] if tickers else "?"
+    date = row["published_at"].date().isoformat() if row["published_at"] else "?"
+    doc_type = row["doc_type"]
+    if doc_type == "transcript":
+        turns = parse_turns(body["content"])
+        label = f"Q{body['quarter']} FY{body['year']} call"
+        return body["content"], chunking.chunk_transcript(body["symbol"], label, turns)
+    if doc_type in ("10-K", "10-Q"):
+        _, form_label, item = [p.strip() for p in row["title"].split("|")]
+        text = body["sections"][item]
+        return text, chunking.chunk_filing_section(body["filing"]["ticker"], form_label, item, text)
+    if doc_type == "news":
+        item = body["item"]
+        text = f"{item['headline']}\n\n{item.get('summary') or ''}"
+        return text, chunking.chunk_news(ticker, date, item["headline"], item.get("summary", ""))
+    if doc_type == "newsletter":
+        text = clean_text(message_html(body))
+        return text, chunking.chunk_newsletter(sender_name(body), date, row["title"] or "", text)
+    raise ValueError(f"no chunker for doc_type {doc_type!r}")
+
+
+def pending_documents(conn: psycopg.Connection, limit: int) -> Iterator[dict]:
+    cur = conn.cursor(row_factory=psycopg.rows.dict_row)
+    cur.execute(
+        """
+        SELECT d.doc_id, d.doc_type, d.title, d.published_at, r.payload,
+               array_agg(t.ticker ORDER BY t.relevance DESC, t.ticker)
+                 FILTER (WHERE t.ticker IS NOT NULL) AS tickers
+        FROM text.documents d
+        JOIN raw.documents r USING (raw_id)
+        LEFT JOIN text.doc_tickers t USING (doc_id)
+        WHERE NOT EXISTS (SELECT 1 FROM text.chunks c WHERE c.doc_id = d.doc_id)
+        GROUP BY d.doc_id, r.payload
+        ORDER BY d.available_at, d.doc_id
+        LIMIT %s
+        """,
+        (limit,),
+    )
+    yield from cur.fetchall()
+
+
+def index_documents(
+    conn: psycopg.Connection,
+    embedder: Embedder,
+    uni: Universe,
+    resolver: Resolver | None,
+    limit: int = 500,
+    stats: IndexStats | None = None,
+) -> IndexStats:
+    stats = stats or IndexStats()
+    for row in list(pending_documents(conn, limit)):
+        text, chunks = document_chunks(row)
+        result = tag_text(f"{row['title'] or ''}\n{text}", uni, resolver)
+        store_tags(conn, row["doc_id"], result)
+        stats.tagged += len(result.mentions)
+        if not chunks:  # e.g. an empty transcript: record a placeholder so it isn't retried
+            chunks = [chunking.Chunk(0, f"[{row['doc_type']}]", row["title"] or "(empty)")]
+        vectors = embedder.embed_documents([f"{c.header}\n{c.body}" for c in chunks])
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO text.chunks (doc_id, seq, section, speaker, header, body, embedding,"
+                " embed_model) VALUES (%s, %s, %s, %s, %s, %s, %s::vector, %s)",
+                [
+                    (
+                        row["doc_id"],
+                        c.seq,
+                        c.section,
+                        c.speaker,
+                        c.header,
+                        c.body,
+                        str(v),
+                        embedder.model,
+                    )
+                    for c, v in zip(chunks, vectors, strict=True)
+                ],
+            )
+        conn.commit()  # per document: a crash never loses finished work
+        stats.documents += 1
+        stats.chunks += len(chunks)
+    return stats
+
+
+def run_index(
+    ctx: JobContext,
+    embedder: Embedder,
+    uni: Universe,
+    resolver: Resolver | None,
+    limit: int = 500,
+    stats: IndexStats | None = None,
+):
+    stats = stats if stats is not None else IndexStats()
+
+    def handler(c: JobContext) -> None:
+        index_documents(c.conn, embedder, uni, resolver, limit, stats)
+
+    return run_job(JOB, ctx, {JOB: handler})
