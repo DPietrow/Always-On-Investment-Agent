@@ -738,7 +738,7 @@ def _cmd_auth(args: argparse.Namespace) -> int:
     if not client_file.is_file():
         print(f"missing {client_file} (Google Cloud OAuth client, type Desktop app)")
         return 1
-    print("A browser window opens for Google consent (read-only Gmail).")
+    print("A browser window opens for Google consent (read newsletters, send notifications).")
     authorize(str(client_file))
     print("Gmail token stored in Credential Manager (investment-agent/gmail-token).")
     return 0

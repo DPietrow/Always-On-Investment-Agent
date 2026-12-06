@@ -237,3 +237,9 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
     - The bot hung printing ✅ on a cp1252 console; the CLI now writes UTF-8 with replacement.
     - Replayed no-op ✅ are silent.
   - Note: proposal #3's prompt (generator v6) was approved on the TEST fixture. It lives only on `prompts/approved`; the build branches keep v5.
+- 2026-12-06 ~14:30 ET. The gate now goes further, at the owner's request.
+  - The approved commit is followed by a push of `prompts/approved`, a PR via the GitHub CLI and an e-mail through the agent's Gmail authorization. The e-mail goes to the authorized account; the address is never stored.
+  - The outbox keeps only this repo's PR links.
+  - Executables are resolved on the full Windows PATH (40b1195).
+  - PR #1 opened (TEST proposal #3, prompts/approved -> build/phase-7): https://github.com/DPietrow/Always-On-Investment-Agent/pull/1. The "ready for review" e-mail was sent by the agent's own sender.
+  - The owner installed the GitHub CLI, ran `gh auth login` (DPietrow, repo scope) and granted Gmail consent (read + send). **Gmail done:** contract test PASS; first live newsletter ingest stored 63.
