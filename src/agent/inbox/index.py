@@ -136,7 +136,7 @@ def retag_documents(
 ) -> IndexStats:
     """Re-tag every indexed document with the current tagger (chunks are kept): rule/model tags
     are recomputed, and news-feed labels are re-checked against the headline and summary."""
-    from agent.inbox.tagging import FEED_ONLY, feed_tag_relevance
+    from agent.inbox.tagging import FEED_ONLY, MIN_TAG_RELEVANCE, feed_tag_relevance
 
     cur = conn.cursor(row_factory=psycopg.rows.dict_row)
     rows = cur.execute(
@@ -164,8 +164,11 @@ def retag_documents(
                         (FEED_ONLY, doc_id, t),
                     )
         conn.execute(
-            "DELETE FROM text.doc_tickers WHERE doc_id = %s AND relevance > %s AND relevance < 1.0",
-            (doc_id, FEED_ONLY),
+            # rule/model tags only (0.7-0.9); relevance is a float4, so never compare it to
+            # FEED_ONLY exactly (0.3 stored as 0.30000001 was deleted with the tags)
+            "DELETE FROM text.doc_tickers WHERE doc_id = %s AND relevance >= %s"
+            " AND relevance < 0.95",
+            (doc_id, MIN_TAG_RELEVANCE),
         )
         text, _ = document_chunks(row)
         result = tag_text(f"{row['title'] or ''}\n{text}", uni, resolver)
