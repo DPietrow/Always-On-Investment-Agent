@@ -142,15 +142,25 @@ def _full_path_env() -> dict[str, str]:
     return env
 
 
+def _exe(name: str, env: dict[str, str]) -> str:
+    """Resolve an executable on the *full* PATH: on Windows, subprocess looks the program up on
+    this process's PATH, not the child's env, so a short PATH (Task Scheduler, an old shell)
+    would miss tools installed later (gh)."""
+    import shutil
+
+    return shutil.which(name, path=env.get("PATH")) or name
+
+
 def _git(repo: Path, *args: str) -> str:
+    env = _full_path_env()
     res = subprocess.run(  # noqa: S603 - fixed argument lists, no shell
-        ["git", *args],  # noqa: S607 - git from PATH, like the rest of the tooling
+        [_exe("git", env), *args],
         cwd=repo,
         capture_output=True,
         text=True,
         encoding="utf-8",
         check=False,
-        env=_full_path_env(),
+        env=env,
     )
     if res.returncode != 0:
         raise GateError(f"git {args[0]} failed: {res.stderr.strip()[-300:]}")
@@ -223,11 +233,13 @@ def current_prompt_sha(repo: Path, worktree: Path, base_branch: str = "HEAD") ->
 
 
 def _git_bytes(repo: Path, *args: str) -> bytes:
+    env = _full_path_env()
     res = subprocess.run(  # noqa: S603 - fixed argument lists, no shell
-        ["git", *args],  # noqa: S607 - git from PATH
+        [_exe("git", env), *args],
         cwd=repo,
         capture_output=True,
         check=False,
+        env=env,
     )
     if res.returncode != 0:
         raise GateError(f"git {args[0]} failed")
@@ -320,15 +332,16 @@ def open_pr(
 
 
 def _gh(repo: Path, *args: str) -> str:
+    env = _full_path_env()
     try:
         res = subprocess.run(  # noqa: S603 - fixed argument lists, no shell
-            ["gh", *args],  # noqa: S607 - GitHub CLI from PATH
+            [_exe("gh", env), *args],
             cwd=repo,
             capture_output=True,
             text=True,
             encoding="utf-8",
             check=False,
-            env=_full_path_env(),
+            env=env,
         )
     except FileNotFoundError:
         raise GateError("GitHub CLI (gh) is not installed") from None
