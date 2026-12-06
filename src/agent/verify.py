@@ -317,6 +317,29 @@ def _injection_live() -> CheckResult:
     )
 
 
+def _h14_live() -> CheckResult:
+    """H14 on real reports: Layer 2 verdicts vs the owner's 👍/👎 in the live database (the bot
+    records reactions; Layer 2 scores every posted report). MANUAL until 20 are labelled."""
+    import datetime as dt
+
+    import psycopg
+
+    from agent import db
+    from agent.clock import SystemClock
+    from agent.evals.scoreboard import calibration
+
+    name = "Layer 2 agreement >= 80% on 20 owner-labelled reports (H14)"
+    now = SystemClock().now()
+    with psycopg.connect(db.role_dsn("evaluator", "live")) as conn:
+        cal = calibration(conn, now - dt.timedelta(days=3650), now + dt.timedelta(days=1))
+    detail = f"{cal.n} labelled live report(s), agreement " + (
+        "n/a" if cal.agreement is None else f"{cal.agreement:.0%}"
+    )
+    if cal.n < 20:
+        return CheckResult(name, "MANUAL", detail + " (react 👍/👎 on real reports)")
+    return CheckResult(name, "PASS" if cal.agreement >= 0.8 else "FAIL", detail)
+
+
 def _rubric_approved() -> CheckResult:
     from agent.llm import load_prompt
 
@@ -524,10 +547,7 @@ PHASE_CHECKS: dict[int, list[Callable[[], CheckResult]]] = {
         ),
         _rubric_approved,
         _injection_live,
-        _manual(
-            "Layer 2 agreement >= 80% on 20 owner-labelled reports (H14)",
-            "needs owner labels (P3.6)",
-        ),
+        _h14_live,
         _gitleaks_history,
     ],
     1: [
