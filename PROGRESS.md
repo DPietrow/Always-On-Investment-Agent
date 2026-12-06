@@ -1,0 +1,72 @@
+# Build progress
+
+The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append-only log at the bottom.
+
+## Current state
+- **Phase:** 1 (branch `build/phase-1`)
+- **Current task:** P1.1 Source framework and raw store
+- **Last green commit:** phase 0: a49178d (tag `phase-0-complete`, merged to main locally)
+
+## Autonomous run authorization (owner, 2026-12-06 00:50 ET; expires 2026-12-06 08:50 ET)
+- Push at will while the GitHub repo stays private (allow rules cover `git push [-u] origin build/*`; run pushes as bare commands). May go beyond Phase 0.
+- On usage limits, wait for the window to reset and resume.
+- Stop only for critical errors. Anything bypassable that is not a security risk or loss of work/code may be bypassed; record each bypass under Assumptions.
+- Still in force: hard rules (A.3), S5 security stops, S6 LLM budget caps, human gates that need the owner (batch them and keep working on other tasks).
+- After 08:50 ET the normal stop rules apply again.
+
+## Environment (checked 2026-12-05)
+- Postgres: **PG 17 on port 5434** (owner decision 2026-12-05; only instance with pgvector). PG 16 (5433) and PG 18 (5432) also run on this PC and are not used.
+- Python 3.12.9 (pinned via `.python-version`), uv 0.12.23, git 2.41.
+- Missing at check time: PowerShell 7, Ollama, gitleaks. All Postgres instances had `listen_addresses='*'` (plan 6.4 wants localhost only).
+
+## Human gates
+| Gate | Status | Notes |
+|---|---|---|
+| H1 GitHub repo | done 2026-12-05 | `git ls-remote` OK; owner confirmed private |
+| H2 Windows prereqs | done 2026-12-05 (`CREATE EXTENSION vector` OK, pgvector 0.8.2) | pwsh 7.7.0, Ollama 0.40.21 + `qwen3-embedding:0.6b`, gitleaks 8.30.1 installed. PG17 `listen_addresses='localhost'` (backup `postgresql.conf.bak-20261205`), pg_hba already scram-sha-256 localhost-only. PG16/PG18 untouched (still `'*'`) |
+| H3 Postgres admin credential | done 2026-12-05 | Owner didn't know the `postgres` password, so a dedicated superuser **`agent_owner`** was created (owner ran the script; temporary 127.0.0.1 trust window, pg_hba restored byte-identical). Random password in Credential Manager `investment-agent/pg-owner`. `postgres` role untouched. Config must use user `agent_owner`, host 127.0.0.1, port 5434 |
+| H4 Anthropic key | done 2026-12-06 | Key valid; one-call test on claude-haiku-5-5 OK (~$0.000003). Owner to confirm a monthly spend limit is set in the Console |
+| H5 Data API keys + SEC UA | done 2026-12-06 | FRED, Finnhub, roic.ai and Tiingo keys valid. Tiingo returns adjusted EOD history for SPY, SMH, AAPL; it returned 10 rows for 2026-11-20..12-05 where 11 trading days are expected, so check in P1.3's gap test. SEC accepted the owner's User-Agent, which the owner entered in config.yaml |
+| H6 Gmail | done 2026-12-06 (consent itself happens at P1.7 via `agent auth gmail`) | Owner chose GitHub Pages: public repo `DPietrow/DPietrow.github.io` (S4-approved) serves home, privacy and terms pages; Branding links + authorized domain `dpietrow.github.io` saved; app **In production** (External, unverified, personal use). Desktop client JSON at `secrets\gmail_client.json` (type installed, redirect http://localhost) |
+| H7 Discord | done 2026-12-06 (the "hello" post waits for S4 approval) | Owner decision: **one server (Warroom)** instead of test + real. Token valid, Public Bot off, Message Content intent on. Bot is in Warroom; #daily-report, #chat, #proposals and #log are all visible with View, Send, History, Reactions, Create Public Threads and Send in Threads. Bot role can also @everyone; code will set `allowed_mentions` to none. IDs mapped in config.yaml |
+| H8 SnapTrade | done 2026-12-06 | Fidelity connected through the SnapTrade portal with connection type **read**. One account visible: `display_name` "Individual", investment, not paper, initial sync complete. Fields to never store or log: `masked_account_number`, `institution_account_id` |
+| H9 Fidelity exports | done 2026-12-06 | Positions CSV (13 rows, one account nicknamed "Individual") and one History CSV (44 rows, 2026-09-11..2026-12-04) parse. Notes for P6.2: the History filename embeds the account number (never store filenames); Positions rows have extra trailing fields; footer disclaimer lines; match account names case-insensitively |
+| H10 Offsite backup | partial 2026-12-06 | Passphrase stored. Offsite folder on Google Drive for desktop (path in config.yaml): exists and writable, but **the drive shows only 0.7 GB free** |
+| H11 License | default | MIT (BUILD_PLAN default if unanswered); owner may change |
+
+## Open issues
+- **S3 (blocks Phase 1, not Phase 0): Finnhub free tier.** Returning 403: `/stock/candle`, `/stock/price-target`, `/stock/eps-estimate`, `/stock/revenue-estimate`, `/stock/upgrade-downgrade`. Free and working: quote, company-news, recommendation trends, earnings calendar, earnings surprises (`/stock/earnings`), basic metrics (`/stock/metric`), insider-transactions. **Resolved 2026-12-06: the owner approved the recommendation.** Tiingo serves daily prices (P1.3). P1.5 takes daily snapshots of recommendation trends, earnings surprises and basic metrics, and P1.10 derives an "analyst sentiment change" signal from them. Price targets and EPS revisions are deferred, with FMP Starter as the paid fallback. PROJECT_PLAN (tech stack, sources, new 2026-12-06 decisions table) and BUILD_PLAN (A.6, H5, H7, P1.3, P1.5, P1.10) updated to match.
+- **Discord test/live separation: resolved 2026-12-06.** Owner created `#test-daily-report`, `#test-chat`, `#test-proposals` and `#test-log` in Warroom (bot has all needed permissions). They replace the BUILD_PLAN "test server": every test, simulation and build-time post goes to the `test_channels` in config.yaml; live channels are used only after P8.1.
+- **Offsite backup capacity:** Google Drive reports 0.7 GB free.
+- PG16 (5433) and PG18 (5432) still have `listen_addresses='*'`. Not used by this project; owner informed.
+
+## Assumptions
+- P0.5 schema additions beyond plan 6.2: `available_at` on every raw/core/text fact table (and `known_at` kept where the plan names it); `dedupe_key` on core.insider_txns/core.events; `seq` on text.chunks; `benchmark` in agent.outcomes PK (SPY and sector ETF); `channel_id` on agent.messages; `structured` jsonb on agent.memory_items (constraint filters); `mode` on agent.job_runs; agent.adoption has its own id with nullable `rec_id` (off_list has no rec). No `now()` defaults anywhere: timestamps always come from agent.clock. raw.documents is immutable via trigger.
+- P0.6 grants beyond plan 6.3, each needed for a job to function: every job role can SELECT/INSERT/UPDATE agent.job_runs (logging + watermarks); ingest_writer derives agent.signals and may DELETE in text.* (re-chunk/re-embed) but raw is append-only; agent_reader also writes agent.shadow_candidates and agent.away_periods, reads agent.contribution_periods, and inserts memory_items only with status='proposed' (RLS); evaluator reads core.prices_daily (outcomes) and inserts agent.adoption. agent.schedule_slots is owner-only until P5.1 picks a scheduler role. Confirming memory (proposed->active) gets its own path in Phase 4.
+- `docs/investment-agent-project-plan.md` renamed to `docs/PROJECT_PLAN.md` (BUILD_PLAN references that path) rather than copied, to keep a single source of truth.
+- Gate-free Phase 0 tasks (P0.1-P0.4, P0.8) proceed while H2/H3 are pending (owner-approved plan, 2026-12-05).
+
+## Live LLM spend
+| Phase | Spend (USD) |
+|---|---|
+| 0 | 0.00 (H4 key test ~$0.000003) |
+
+## Log
+- 2026-12-05 P0.1 started.
+- 2026-12-05 Gate work: owner confirmed H1 repo is private. Installed gitleaks 8.30.1, Ollama 0.40.21, PowerShell 7.7.0 (winget, user scope). Pulling `qwen3-embedding:0.6b` (long-running).
+- 2026-12-06 P0.2 f18c338, P0.3 17f28da, P0.4 5c2984b, P0.8 e80aa76, P0.5 0984c59, P0.6 8cb8811, P0.7 09a708e, P0.9 05f7e96, P0.10 3e50c60 all green locally (237+ tests). "hello" posted to #test-log (H7 verified). Running `agent verify phase 0` (long-running) at bbd4c29.
+- 2026-12-06 Test push (owner-requested, S4): `build/phase-0` pushed to origin at 5c67e03. Owner allowed `git push [-u] origin build/*` via /permissions; `main` pushes are still manual.
+- 2026-12-06 All B.1 gates H1-H11 done (H7's "hello" test post still waits for S4 approval). Phase 0 resumes at P0.2.
+- 2026-12-05 P0.1 done (c8e345f): uv sync, ruff check, ruff format --check, pytest (2 passed) all green. Added .gitattributes (LF; CRLF for .ps1/.xml) for consistent line endings with Linux CI.
+- 2026-12-06 01:05 ET `agent verify phase 0`:
+  - PASS ruff check
+  - PASS ruff format
+  - PASS full test suite (incl. local)
+  - PASS permission matrix
+  - PASS fail-closed config
+  - PASS clock point-in-time
+  - PASS gitleaks full history
+  - PASS setup idempotent
+  - PASS fresh-clone setup + tests
+  - MANUAL CI green on GitHub: private repo: confirm the latest build/phase-* run in GitHub Actions (builder checks it in the browser and records the result in PROGRESS.md)
+- 2026-12-06 CI: run #3 failed (Linux didn't expand `%USERPROFILE%` in backup paths; fixed in code); **run #4 green on a49178d** (lint, test with pgvector service, gitleaks full history), confirmed in the browser. Phase 0 exit: all checks pass. The clean-Windows-user check was approximated with a fresh clone plus tests (a real clean user needs admin rights and owner consent); the owner may run `scripts/windows/setup.ps1` under a new user later. **Phase 0 complete.**

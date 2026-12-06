@@ -1,0 +1,38 @@
+# --- Secrets and personal data: never commit (BUILD_PLAN A.3, PROJECT_PLAN 12.2) ---
+.env
+.env.*
+!.env.example
+*.csv
+imports/
+secrets/
+*.dump
+.investment-agent/
+config.yaml
+gmail_client*.json
+client_secret*.json
+token*.json
+*.pem
+*.key
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# --- Claude Code personal settings (permission rules) ---
+.claude/settings.local.json
+
+# --- Tooling / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

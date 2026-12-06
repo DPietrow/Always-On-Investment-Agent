@@ -1,0 +1,68 @@
+[project]
+name = "investment-agent"
+version = "0.1.0"
+description = "Always-on personal investment research agent. It recommends; it never trades."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "anthropic>=2.17.0",
+    "beautifulsoup4>=4.15.0",
+    "discord-py>=2.7.1",
+    "edgartools>=6.5.0",
+    "exchange-calendars>=4.13.4",
+    "finnhub-python>=2.4.30",
+    "google-api-python-client>=2.203.0",
+    "google-auth-oauthlib>=1.5.0",
+    "httpx>=0.29.0",
+    "keyring>=25.7.0",
+    "ollama>=0.6.5",
+    "pgvector>=0.5.1",
+    "psycopg[binary]>=3.3.9",
+    "pydantic>=2.14.4",
+    "pyyaml>=6.0.4",
+    "snaptrade-python-sdk>=13.4.20",
+    "structlog>=26.1.0",
+    "tenacity>=9.2.1",
+    "tzdata>=2026.6",
+]
+
+[project.scripts]
+agent = "agent.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "DTZ", "SIM", "RUF"]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"
+markers = [
+    "local: needs this PC's services (Ollama, gitleaks binary, Credential Manager); excluded in CI",
+    "db: needs PostgreSQL with pgvector (local PG17 or the CI service container)",
+]
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]

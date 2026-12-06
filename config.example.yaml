@@ -1,0 +1,41 @@
+# Example configuration with FAKE values. Copy to %USERPROFILE%\.investment-agent\config.yaml
+# (setup.ps1 does this if the file is missing) and replace every value.
+# Secrets never go in this file: they live in Windows Credential Manager under
+# investment-agent/<name> (see `uv run agent secrets status`).
+
+# test: all posts go to discord.test_channels. live: discord.channels (only after go-live).
+environment: test
+timezone: America/New_York          # the only supported value; all schedules are US/Eastern
+
+database:
+  host: 127.0.0.1                   # PostgreSQL must listen on localhost only
+  port: 5434                        # port of the PostgreSQL instance that has pgvector
+  owner_user: agent_owner           # admin role; password in Credential Manager: investment-agent/pg-owner
+  live_db: agent                    # live database (never dropped by tooling)
+  test_db: agent_test               # tests and simulations; dropped and recreated freely
+
+sec:
+  user_agent: "Jane Example jane@example.com"   # SEC EDGAR requires a declared name + email
+
+discord:
+  server_name: Example Server
+  guild_id: "100000000000000001"
+  owner_user_id: "100000000000000002"           # the bot ignores every other user
+  channels:                                     # live channels
+    daily_report: "100000000000000011"
+    chat: "100000000000000012"
+    proposals: "100000000000000013"
+    log: "100000000000000014"
+  test_channels:                                # used whenever environment is not live
+    daily_report: "100000000000000021"
+    chat: "100000000000000022"
+    proposals: "100000000000000023"
+    log: "100000000000000024"
+
+broker:
+  taxable_account_name: EXAMPLE      # broker nickname of the taxable account (never the number)
+  taxable_alias: taxable             # alias stored in the database
+
+backup:
+  local_dir: '%USERPROFILE%\.investment-agent\backups'   # nightly pg_dump, 14-day retention
+  offsite_dir: 'D:\Example Cloud Folder\Backups'         # weekly encrypted copy

@@ -1,0 +1,160 @@
+"""Command-line entry point: ``agent <command> ...``.
+
+Subcommands are registered as the build progresses (migrate, run, sim, verify, ...).
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Sequence
+
+from agent import __version__
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="agent", description="Always-On Investment Agent")
+    parser.add_argument("--version", action="version", version=f"agent {__version__}")
+    sub = parser.add_subparsers(dest="command", metavar="<command>")
+
+    secrets = sub.add_parser("secrets", help="manage secrets in Windows Credential Manager")
+    secrets_sub = secrets.add_subparsers(dest="secrets_command", metavar="<action>", required=True)
+    secrets_sub.add_parser("status", help="show which secrets are stored (never their values)")
+    set_p = secrets_sub.add_parser("set", help="store a secret (prompts with hidden input)")
+    set_p.add_argument("name", help="secret name, e.g. pg-owner, anthropic, fred")
+
+    mig = sub.add_parser("migrate", help="apply pending SQL migrations")
+    mig.add_argument("--target", choices=["test", "live"], default="test")
+    mig.add_argument("--create", action="store_true", help="create the database if missing")
+
+    sub.add_parser("setup", help="idempotent machine setup (folders, config, DBs, roles, model)")
+
+    ver = sub.add_parser("verify", help="run a phase exit suite")
+    ver_sub = ver.add_subparsers(dest="verify_command", metavar="<what>", required=True)
+    ver_phase = ver_sub.add_parser("phase", help="phase exit checks (BUILD_PLAN Part D)")
+    ver_phase.add_argument("phase", type=int)
+    ver_phase.add_argument("--no-progress", action="store_true", help="don't append to PROGRESS.md")
+
+    sim = sub.add_parser("sim", help="simulations against the test database")
+    sim_sub = sim.add_subparsers(dest="sim_command", metavar="<action>", required=True)
+    sim_run = sim_sub.add_parser("run", help="drive the job schedule with a simulated clock")
+    sim_run.add_argument("--from", dest="start", required=True, type=_date)
+    sim_run.add_argument("--to", dest="end", required=True, type=_date)
+    sim_run.add_argument("--scenario", default="baseline")
+    return parser
+
+
+def _date(text: str):
+    import datetime as dt
+
+    return dt.date.fromisoformat(text)
+
+
+def _cmd_setup(args: argparse.Namespace) -> int:
+    from agent.config import ConfigError
+    from agent.secrets import MissingSecret
+    from agent.setup import SetupIncomplete, run_setup
+
+    try:
+        report = run_setup()
+    except (SetupIncomplete, ConfigError, MissingSecret) as e:
+        print(f"setup needs attention: {e}")
+        return 1
+    if report.changes:
+        print("setup made changes:")
+        for change in report.changes:
+            print(f"  - {change}")
+    else:
+        print("setup: no changes (everything already in place)")
+    return 0
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    from agent.verify import verify_phase
+
+    results = verify_phase(args.phase, write_progress=not args.no_progress)
+    failed = [r for r in results if r.status == "FAIL"]
+    manual = [r for r in results if r.status == "MANUAL"]
+    print(
+        f"phase {args.phase}: {len(results) - len(failed) - len(manual)} pass, "
+        f"{len(failed)} fail, {len(manual)} manual"
+    )
+    return 1 if failed else 0
+
+
+def _cmd_sim(args: argparse.Namespace) -> int:
+    from collections import Counter
+
+    import psycopg
+
+    from agent import db, migrate
+    from agent.sim import SCENARIOS, run_simulation
+
+    if args.scenario not in SCENARIOS:
+        print(f"unknown scenario {args.scenario!r}; known: {', '.join(SCENARIOS)}")
+        return 2
+    dsn = db.owner_dsn("test")
+    db.ensure_database(dsn)
+    with psycopg.connect(dsn) as conn:
+        migrate.migrate(conn)
+        executed = run_simulation(conn, args.start, args.end, args.scenario)
+    statuses = Counter(e.result.status if e.result else "offline" for e in executed)
+    per_job = Counter(e.due.name for e in executed)
+    print(f"simulated {args.start}..{args.end} ({args.scenario}): {len(executed)} slots")
+    for name, n in sorted(per_job.items()):
+        print(f"  {name:<22} {n}")
+    print("  statuses: " + ", ".join(f"{k}={v}" for k, v in sorted(statuses.items())))
+    return 0 if statuses.get("failed", 0) == 0 else 1
+
+
+def _cmd_migrate(args: argparse.Namespace) -> int:
+    import psycopg
+
+    from agent import db, migrate
+
+    dsn = db.owner_dsn(args.target)
+    if args.create and db.ensure_database(dsn):
+        print(f"created database {db.dbname_of(dsn)}")
+    with psycopg.connect(dsn) as conn:
+        applied = migrate.migrate(conn)
+    if applied:
+        print("applied: " + ", ".join(applied))
+    else:
+        print(f"{db.dbname_of(dsn)}: up to date")
+    return 0
+
+
+def _cmd_secrets(args: argparse.Namespace) -> int:
+    from agent import secrets
+
+    if args.secrets_command == "status":
+        print("\n".join(secrets.status_lines()))
+        return 0
+    if args.secrets_command == "set":
+        if args.name not in secrets.OWNER_SECRETS:
+            known = ", ".join(secrets.OWNER_SECRETS)
+            print(f"Unknown secret '{args.name}'. Known: {known}")
+            return 2
+        secrets.prompt_and_set(args.name)
+        print(f"Stored {secrets.SERVICE_PREFIX}{args.name}.")
+        return 0
+    return 2
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        parser.print_help()
+        return 0
+    handlers = {
+        "secrets": _cmd_secrets,
+        "migrate": _cmd_migrate,
+        "sim": _cmd_sim,
+        "setup": _cmd_setup,
+        "verify": _cmd_verify,
+    }
+    return handlers[args.command](args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
