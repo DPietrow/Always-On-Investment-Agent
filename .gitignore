@@ -27,6 +27,9 @@ dist/
 .coverage
 htmlcov/
 
+# --- Claude Code personal settings (permission rules) ---
+.claude/settings.local.json
+
 # --- Tooling / OS ---
 .vscode/
 .idea/
