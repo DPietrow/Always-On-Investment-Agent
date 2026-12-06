@@ -36,7 +36,8 @@ WITH candidates AS (
       AND (%(since)s::timestamptz IS NULL OR d.available_at >= %(since)s)
       AND (%(tickers)s::text[] IS NULL OR EXISTS (
             SELECT 1 FROM text.doc_tickers t
-            WHERE t.doc_id = d.doc_id AND t.ticker = ANY(%(tickers)s)))
+            WHERE t.doc_id = d.doc_id AND t.ticker = ANY(%(tickers)s)
+              AND t.relevance >= 0.5))  -- tagging.MIN_TAG_RELEVANCE: no feed-only links
 ),
 q AS (SELECT websearch_to_tsquery('english', %(qtext)s) AS q),
 fts AS (

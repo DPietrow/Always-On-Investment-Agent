@@ -39,6 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     idx.add_argument("--target", choices=["test", "live"], default="test")
     idx.add_argument("--limit", type=int, default=500)
     idx.add_argument("--no-llm", action="store_true", help="rules-only tagging (no Haiku calls)")
+    idx.add_argument("--retag", action="store_true", help="re-tag all indexed documents")
 
     bf = sub.add_parser(
         "backfill", help="load a historical window, replay the pipeline (sim clock)"
@@ -207,7 +208,18 @@ def _cmd_index(args: argparse.Namespace) -> int:
     stats = IndexStats()
     with psycopg.connect(db.owner_dsn(args.target, cfg)) as conn:
         uni = Universe.from_db(conn, prior=cfg.universe.tickers)
-        resolver = None if args.no_llm else LLMResolver(AnthropicLLM(), conn, clock)
+        resolver = (
+            None
+            if args.no_llm
+            else LLMResolver(AnthropicLLM(), conn, clock, max_calls=2000 if args.retag else 200)
+        )
+        if args.retag:
+            from agent.inbox.index import retag_documents
+
+            retag_documents(conn, uni, resolver, stats)
+            cost = f" llm_calls={resolver.calls} cost=${resolver.cost_usd:.4f}" if resolver else ""
+            print(f"retag: documents={stats.documents} tags={stats.tagged}{cost}")
+            return 0
         result = run_index(
             JobContext(conn, clock, "live"), Embedder(), uni, resolver, args.limit, stats
         )

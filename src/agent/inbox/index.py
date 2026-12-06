@@ -129,3 +129,48 @@ def run_index(
         index_documents(c.conn, embedder, uni, resolver, limit, stats)
 
     return run_job(JOB, ctx, {JOB: handler})
+
+
+def retag_documents(
+    conn: psycopg.Connection, uni: Universe, resolver: Resolver | None, stats: IndexStats
+) -> IndexStats:
+    """Re-tag every indexed document with the current tagger (chunks are kept): rule/model tags
+    are recomputed, and news-feed labels are re-checked against the headline and summary."""
+    from agent.inbox.tagging import FEED_ONLY, feed_tag_relevance
+
+    cur = conn.cursor(row_factory=psycopg.rows.dict_row)
+    rows = cur.execute(
+        """SELECT d.doc_id, d.doc_type, d.title, d.published_at, d.source, r.payload,
+                  array_agg(t.ticker ORDER BY t.relevance DESC, t.ticker)
+                    FILTER (WHERE t.ticker IS NOT NULL) AS tickers
+           FROM text.documents d JOIN raw.documents r USING (raw_id)
+           LEFT JOIN text.doc_tickers t USING (doc_id)
+           GROUP BY d.doc_id, r.payload ORDER BY d.doc_id"""
+    ).fetchall()
+    names = dict(conn.execute("SELECT ticker, name FROM core.securities").fetchall())
+    for row in rows:
+        doc_id = row["doc_id"]
+        if row["source"].startswith("finnhub:"):
+            item = (row["payload"] or {}).get("item") or {}
+            text = (item.get("headline") or "") + "\n" + (item.get("summary") or "")
+            for (t,) in conn.execute(
+                "SELECT ticker FROM text.doc_tickers WHERE doc_id = %s AND relevance >= 1.0",
+                (doc_id,),
+            ).fetchall():
+                if feed_tag_relevance(t, names.get(t), text) == FEED_ONLY:
+                    conn.execute(
+                        "UPDATE text.doc_tickers SET relevance = %s WHERE doc_id = %s"
+                        " AND ticker = %s",
+                        (FEED_ONLY, doc_id, t),
+                    )
+        conn.execute(
+            "DELETE FROM text.doc_tickers WHERE doc_id = %s AND relevance > %s AND relevance < 1.0",
+            (doc_id, FEED_ONLY),
+        )
+        text, _ = document_chunks(row)
+        result = tag_text(f"{row['title'] or ''}\n{text}", uni, resolver)
+        store_tags(conn, doc_id, result)
+        stats.tagged += len(result.mentions)
+        stats.documents += 1
+        conn.commit()
+    return stats

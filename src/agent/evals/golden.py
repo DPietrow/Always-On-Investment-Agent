@@ -115,7 +115,7 @@ def export_tagging_sample(conn, out_dir: Path, n: int = 100, seed: int = 7) -> P
         JOIN text.documents d USING (doc_id)
         JOIN text.chunks c USING (doc_id)
         LEFT JOIN core.securities s ON s.ticker = t.ticker
-        WHERE d.doc_type IN ('newsletter', 'news', 'transcript')
+        WHERE d.doc_type IN ('newsletter', 'news', 'transcript') AND t.relevance >= 0.5
         GROUP BY d.doc_id, d.doc_type, d.title, t.ticker, t.relevance, s.name
         """
     ).fetchall()
@@ -153,12 +153,16 @@ def export_tagging_sample(conn, out_dir: Path, n: int = 100, seed: int = 7) -> P
 
 
 def _method(relevance: float) -> str:
-    return {1.0: "source/strong", 0.9: "name", 0.8: "bare ticker", 0.7: "llm"}.get(
-        round(float(relevance), 1), str(relevance)
-    )
+    return {
+        1.0: "source/strong",
+        0.9: "name",
+        0.8: "bare ticker",
+        0.7: "llm",
+        0.3: "feed-only",
+    }.get(round(float(relevance), 1), str(relevance))
 
 
-def _snippet(body: str, ticker: str, name: str | None, width: int = 200) -> str:
+def _snippet(body: str, ticker: str, name: str | None, width: int = 400) -> str:
     text = re.sub(r"\s+", " ", body)
     needles = [ticker] + ([name.split()[0]] if name else [])
     for needle in needles:
@@ -214,3 +218,34 @@ def labels_dir() -> Path:
 
 def write_queries_preview(queries: Sequence[dict]) -> str:
     return "\n".join(f"{i}: {q['query']}" for i, q in enumerate(queries))
+
+
+def tagging_rescore(conn, labels: Path) -> dict:
+    """The owner's labels applied to the current tags: a labelled (document, ticker) pair is
+    still a tag if its relevance is >= MIN_TAG_RELEVANCE. Precision is measured on the pairs
+    still tagged; ``lost_correct`` counts correct tags the stricter tagger dropped."""
+    from agent.inbox.tagging import MIN_TAG_RELEVANCE
+
+    kept_yes = kept_no = lost_yes = removed_no = 0
+    with labels.open(encoding="utf-8-sig") as fh:
+        for row in csv.DictReader(fh):
+            mark = row["correct (y/n)"].strip()
+            if not mark:
+                continue
+            rel = conn.execute(
+                "SELECT relevance FROM text.doc_tickers WHERE doc_id = %s AND ticker = %s",
+                (int(row["doc_id"]), row["ticker"]),
+            ).fetchone()
+            kept = rel is not None and rel[0] is not None and float(rel[0]) >= MIN_TAG_RELEVANCE
+            if _yes(mark):
+                kept_yes, lost_yes = kept_yes + kept, lost_yes + (not kept)
+            else:
+                kept_no, removed_no = kept_no + kept, removed_no + (not kept)
+    kept = kept_yes + kept_no
+    return {
+        "precision": kept_yes / kept if kept else None,
+        "kept": kept,
+        "wrong_removed": removed_no,
+        "wrong_still_tagged": kept_no,
+        "lost_correct": lost_yes,
+    }

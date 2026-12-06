@@ -168,7 +168,7 @@ def theme_counts(
             WHERE d.doc_type IN ('transcript', '10-K', '10-Q')
               AND d.available_at <= %s
               AND d.available_at > %s - make_interval(days => %s)
-              AND t.ticker = ANY(%s)
+              AND t.ticker = ANY(%s) AND t.relevance >= 0.5
               AND c.tsv @@ to_tsquery('english', %s)
             GROUP BY t.ticker
             """,

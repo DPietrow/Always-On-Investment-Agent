@@ -212,11 +212,12 @@ class FinnhubSource:
 
     def relink(self, conn: psycopg.Connection, raw_id: int, payload: Payload) -> None:
         if payload.body.get("kind") == "news":
+            t = payload.meta["ticker"]
             conn.execute(
                 "INSERT INTO text.doc_tickers (doc_id, ticker, relevance)"
-                " SELECT doc_id, %s, 1.0 FROM text.documents WHERE raw_id = %s"
+                " SELECT doc_id, %s, %s FROM text.documents WHERE raw_id = %s"
                 " ON CONFLICT DO NOTHING",
-                (payload.meta["ticker"], raw_id),
+                (t, _feed_relevance(conn, t, payload.body["item"]), raw_id),
             )
 
     def _norm_news(self, conn, raw_id, payload, fetched_at) -> None:
@@ -234,10 +235,11 @@ class FinnhubSource:
                 item["headline"],
             ),
         ).fetchone()[0]
+        t = payload.meta["ticker"]
         conn.execute(
-            "INSERT INTO text.doc_tickers (doc_id, ticker, relevance) VALUES (%s, %s, 1.0)"
+            "INSERT INTO text.doc_tickers (doc_id, ticker, relevance) VALUES (%s, %s, %s)"
             " ON CONFLICT DO NOTHING",
-            (doc_id, payload.meta["ticker"]),
+            (doc_id, t, _feed_relevance(conn, t, item)),
         )
 
     def _snapshot_rows(self, payload: Payload, fetched_at: dt.datetime):
@@ -269,3 +271,13 @@ class FinnhubSource:
             for key, value in data["metric"].items():
                 if value is not None:
                     yield (t, today, f"metric_{key}", "snapshot", value, None, fetched_at)
+
+
+def _feed_relevance(conn: psycopg.Connection, ticker: str, item: dict) -> float:
+    """Finnhub files loosely related stories under a ticker (a UPS story under AMZN): the label
+    counts as a tag only if the headline or summary names the ticker or the company."""
+    from agent.inbox.tagging import feed_tag_relevance
+
+    row = conn.execute("SELECT name FROM core.securities WHERE ticker = %s", (ticker,)).fetchone()
+    text = (item.get("headline") or "") + "\n" + (item.get("summary") or "")
+    return feed_tag_relevance(ticker, row[0] if row else None, text)

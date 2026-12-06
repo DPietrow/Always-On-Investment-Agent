@@ -127,7 +127,10 @@ def test_recheck_moved_or_new_news(migrated_dsn):
             " VALUES ('edgar', '8-K', %s, %s, 1) RETURNING doc_id",
             (at_et(D(2026, 3, 13), 9), at_et(D(2026, 3, 13), 9)),
         ).fetchone()[0]
-        c.execute("INSERT INTO text.doc_tickers (doc_id, ticker) VALUES (%s, 'NEWS')", (doc,))
+        c.execute(
+            "INSERT INTO text.doc_tickers (doc_id, ticker, relevance) VALUES (%s, 'NEWS', 1.0)",
+            (doc,),
+        )
         lines = contributions.recheck(c, D(2026, 3, 13), at_et(D(2026, 3, 16), 19, 5))
         c.rollback()
     assert lines == ["- MOVE: moved +6.0% since it was posted", "- NEWS: 1 new filing/news item(s)"]

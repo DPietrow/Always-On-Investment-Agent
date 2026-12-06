@@ -131,3 +131,23 @@ def test_resolver_respects_call_cap(migrated_dsn):
         )
         assert r.resolve("Target cut prices.", [Candidate("Target", {"TGT"})]) == set()
         assert llm.calls == []
+
+
+def test_first_word_alone_is_never_a_confident_tag():
+    from agent.inbox.tagging import Universe, tag_rules
+
+    uni = Universe([("SYBT", "Stock Yards Bancorp, Inc."), ("HERE", "Here Group Ltd")], [])
+    r = tag_rules("Should One Number Scare You About Tesla Stock? Here is how it did.", uni)
+    assert r.tickers == set()  # "Stock" / "Here" alone: at most ambiguous, for the resolver
+    r = tag_rules("Stock Yards Bancorp raised its dividend.", uni)
+    assert r.tickers == {"SYBT"}
+
+
+def test_feed_labels_need_the_company_named():
+    from agent.inbox.tagging import FEED_ONLY, feed_tag_relevance
+
+    ups = "UPS Pays More Than 3 Times FedEx's Dividend Yield\nOne shipping giant hands income"
+    assert feed_tag_relevance("AMZN", "AMAZON COM INC", ups) == FEED_ONLY
+    assert feed_tag_relevance("AMZN", "AMAZON COM INC", "Amazon raises prices") == 1.0
+    assert feed_tag_relevance("AMZN", "AMAZON COM INC", "Shares of AMZN fell") == 1.0
+    assert feed_tag_relevance("T", "AT&T INC.", "AT&T cuts its forecast") == 1.0

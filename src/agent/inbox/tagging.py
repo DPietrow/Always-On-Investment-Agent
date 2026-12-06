@@ -178,6 +178,76 @@ AMBIGUOUS_NAMES = {
     "trade",
     "focus",
     "amazon",  # (river / company) - resolved by context
+    "booking",  # Booking Holdings vs. "booking"
+    # Everyday words that are whole company names once suffixes are stripped ("Here Group",
+    # "Post Holdings", "Value Line"): seen tagging unrelated headlines (H12 review).
+    "here",
+    "post",
+    "value",
+    "office",
+    "house",
+    "balance",
+    "happen",
+    "stock",
+    "market",
+    "home",
+    "bank",
+    "capital",
+    "financial",
+    "business",
+    "information",
+    "digital",
+    "data",
+    "service",
+    "services",
+    "street",
+    "gold",
+    "silver",
+    "oil",
+    "gas",
+    "water",
+    "life",
+    "people",
+    "world",
+    "smart",
+    "open",
+    "clear",
+    "bright",
+    "real",
+    "prime",
+    "core",
+    "next",
+    "plus",
+    "great",
+    "blue",
+    "green",
+    "red",
+    "black",
+    "white",
+    "star",
+    "sun",
+    "rock",
+    "ocean",
+    "river",
+    "park",
+    "city",
+    "state",
+    "union",
+    "liberty",
+    "freedom",
+    "pioneer",
+    "frontier",
+    "horizon",
+    "summit",
+    "peak",
+    "alpha",
+    "omega",
+    "apex",
+    "matrix",
+    "signal",
+    "regal",
+    "news",
+    "media",
 }
 CASHTAG = re.compile(r"\$([A-Z]{1,5}(?:\.[A-Z])?)\b")
 EXCHANGE = re.compile(
@@ -240,7 +310,15 @@ class Universe:
 
     @classmethod
     def from_db(cls, conn: psycopg.Connection, prior: Iterable[str] = ()) -> Universe:
-        return cls(conn.execute("SELECT ticker, name FROM core.securities").fetchall(), prior)
+        """The companies the agent follows (config tickers + the discovery universe), not every
+        SEC filer: matching 10,000 names tagged ordinary words ("Here", "Post", "Regal")."""
+        from agent.inbox.discovery import expand
+
+        tracked = expand(conn, list(prior))
+        rows = conn.execute(
+            "SELECT ticker, name FROM core.securities WHERE ticker = ANY(%s)", (tracked,)
+        ).fetchall()
+        return cls(rows, prior)
 
 
 def tag_rules(text: str, uni: Universe) -> TagResult:
@@ -295,14 +373,12 @@ def _match_names(words, uni, found, ambiguous) -> None:
             matched = True
             break
         if not matched:
+            # Only the first word of a longer name ("Stock" for Stock Yards Bancorp, "Here" for
+            # Here Group) is never enough by itself: the resolver decides from context.
             first = normalize_name(words[i])
             options = uni.first_words.get(first)
-            if options and first not in SUFFIXES and len(first) >= 5:
-                if len(options) == 1 and first not in AMBIGUOUS_NAMES:
-                    t = next(iter(options))
-                    found.setdefault(t, Mention(t, "name", words[i]))
-                elif len(options) <= 5:
-                    ambiguous.setdefault(first, Candidate(words[i], set(options)))
+            if options and first not in SUFFIXES and len(first) >= 5 and len(options) <= 5:
+                ambiguous.setdefault(first, Candidate(words[i], set(options)))
             i += 1
 
 
@@ -398,6 +474,27 @@ def tag_text(text: str, uni: Universe, resolver: Resolver | None) -> TagResult:
 
 
 RELEVANCE = {"cashtag": 1.0, "exchange": 1.0, "paren": 1.0, "name": 0.9, "bare": 0.8, "llm": 0.7}
+# A news feed's own ticker label whose article never names the company: kept as a weak link,
+# not a tag (search, signals and checks only use tags at MIN_TAG_RELEVANCE or above).
+FEED_ONLY = 0.3
+MIN_TAG_RELEVANCE = 0.5
+
+
+def feed_tag_relevance(ticker: str, name: str | None, text: str) -> float:
+    """1.0 if the article names the ticker or the company, else FEED_ONLY."""
+    if re.search(rf"(?<![\w$]){re.escape(ticker)}(?![\w])", text):
+        return 1.0
+    core = normalize_name(name or "")
+    if core and len(core) >= 3:
+        words = core.split()
+        pattern = r"\b" + r"\W+".join(re.escape(w) for w in words) + r"\b"
+        if re.search(pattern, normalize_text(text)):
+            return 1.0
+    return FEED_ONLY
+
+
+def normalize_text(text: str) -> str:
+    return re.sub(r"[^a-z0-9&\s]", " ", text.lower())
 
 
 def store_tags(conn: psycopg.Connection, doc_id: int, result: TagResult) -> None:
