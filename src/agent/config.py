@@ -103,12 +103,17 @@ class AppConfig(_Strict):
 
     def backup_dir(self, which: Literal["local", "offsite"]) -> Path:
         raw = self.backup.local_dir if which == "local" else self.backup.offsite_dir
-        return Path(os.path.expandvars(raw))
+        return Path(os.path.expandvars(_expand_windows_vars(raw)))
 
     @staticmethod
     def secret(name: str) -> str:
         """Fetch a secret; raises :class:`agent.secrets.MissingSecret` if absent."""
         return secrets.get_secret(name)
+
+
+def _expand_windows_vars(text: str) -> str:
+    """Expand ``%VAR%`` on every platform (``os.path.expandvars`` only does so on Windows)."""
+    return re.sub(r"%([A-Za-z_][A-Za-z0-9_]*)%", lambda m: os.environ.get(m[1], m[0]), text)
 
 
 def agent_home() -> Path:

@@ -54,6 +54,18 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 ## Log
 - 2026-12-05 P0.1 started.
 - 2026-12-05 Gate work: owner confirmed H1 repo is private. Installed gitleaks 8.30.1, Ollama 0.40.21, PowerShell 7.7.0 (winget, user scope). Pulling `qwen3-embedding:0.6b` (long-running).
+- 2026-12-06 P0.2 f18c338, P0.3 17f28da, P0.4 5c2984b, P0.8 e80aa76, P0.5 0984c59, P0.6 8cb8811, P0.7 09a708e, P0.9 05f7e96, P0.10 3e50c60 all green locally (237+ tests). "hello" posted to #test-log (H7 verified). Running `agent verify phase 0` (long-running) at bbd4c29.
 - 2026-12-06 Test push (owner-requested, S4): `build/phase-0` pushed to origin at 5c67e03. Owner allowed `git push [-u] origin build/*` via /permissions; `main` pushes are still manual.
 - 2026-12-06 All B.1 gates H1-H11 done (H7's "hello" test post still waits for S4 approval). Phase 0 resumes at P0.2.
 - 2026-12-05 P0.1 done (c8e345f): uv sync, ruff check, ruff format --check, pytest (2 passed) all green. Added .gitattributes (LF; CRLF for .ps1/.xml) for consistent line endings with Linux CI.
+- 2026-12-06 01:05 ET `agent verify phase 0`:
+  - PASS ruff check
+  - PASS ruff format
+  - PASS full test suite (incl. local)
+  - PASS permission matrix
+  - PASS fail-closed config
+  - PASS clock point-in-time
+  - PASS gitleaks full history
+  - PASS setup idempotent
+  - PASS fresh-clone setup + tests
+  - MANUAL CI green on GitHub: private repo: confirm the latest build/phase-* run in GitHub Actions (builder checks it in the browser and records the result in PROGRESS.md)
