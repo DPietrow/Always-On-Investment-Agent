@@ -7,6 +7,13 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 - **Current task:** P0.2 Secret hygiene and CI (next)
 - **Last green commit:** phase 0: c8e345f (P0.1)
 
+## Autonomous run authorization (owner, 2026-12-06 00:50 ET; expires 2026-12-06 08:50 ET)
+- Push at will while the GitHub repo stays private (allow rules cover `git push [-u] origin build/*`; run pushes as bare commands). May go beyond Phase 0.
+- On usage limits, wait for the window to reset and resume.
+- Stop only for critical errors. Anything bypassable that is not a security risk or loss of work/code may be bypassed; record each bypass under Assumptions.
+- Still in force: hard rules (A.3), S5 security stops, S6 LLM budget caps, human gates that need the owner (batch them and keep working on other tasks).
+- After 08:50 ET the normal stop rules apply again.
+
 ## Environment (checked 2026-12-05)
 - Postgres: **PG 17 on port 5434** (owner decision 2026-12-05; only instance with pgvector). PG 16 (5433) and PG 18 (5432) also run on this PC and are not used.
 - Python 3.12.9 (pinned via `.python-version`), uv 0.12.23, git 2.41.

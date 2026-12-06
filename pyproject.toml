@@ -51,7 +51,11 @@ ignore = []
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-ra"
+addopts = "-ra --strict-markers"
+markers = [
+    "local: needs this PC's services (Ollama, gitleaks binary, Credential Manager); excluded in CI",
+    "db: needs PostgreSQL with pgvector (local PG17 or the CI service container)",
+]
 
 [dependency-groups]
 dev = [
