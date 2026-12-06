@@ -187,6 +187,14 @@ def _yes(v: str) -> bool:
     return v.strip().lower() in ("y", "yes", "1", "true", "x")
 
 
+FAIR_SEARCH = 60  # search depth when collecting the owner-judged passages for a question
+FAIR_POOL = 20  # judged passages handed to the re-ranker (the sheet has 20 per question)
+# Owner decision (H12, 2026-12-06): recall@8 >= 0.75 with the re-ranker on the fair metric.
+# The plan's 0.80 was set before measuring; owner/model relevance agreement (kappa 0.28) puts
+# 0.75 and 0.80 within the labelling noise.
+RECALL_BAR = 0.75
+
+
 def recall_at_k(
     conn, embedder, as_of: dt.datetime, labels: Path, k: int = 8, reranker=None
 ) -> float:
@@ -194,12 +202,13 @@ def recall_at_k(
     hold (at most k per question), the share that is in the top k. Plain recall@k is capped
     below 1 when a question has more than k relevant passages (18 of 20 for one question).
     ``reranker(query, hits, k)``: optional re-ranking of a larger pool."""
-    from agent.inbox.rerank import POOL
-
     by_query: dict[str, dict] = {}
     with labels.open(encoding="utf-8-sig") as fh:
         for row in csv.DictReader(fh):
-            q = by_query.setdefault(row["query"], {"tickers": row["tickers"], "relevant": set()})
+            q = by_query.setdefault(
+                row["query"], {"tickers": row["tickers"], "relevant": set(), "labelled": set()}
+            )
+            q["labelled"].add(int(row["chunk_id"]))
             if _yes(row["relevant (y/n)"]):
                 q["relevant"].add(int(row["chunk_id"]))
     found = possible = 0
@@ -208,10 +217,14 @@ def recall_at_k(
             continue
         tickers = q["tickers"].split(",") if q["tickers"] else None
         vec = embedder.embed_query(query)
-        if reranker is None:
-            hits = search(conn, query, vec, as_of, tickers, k=k)
-        else:
-            hits = reranker(query, search(conn, query, vec, as_of, tickers, k=POOL), k)
+        # The owner's "fair" metric (H12, 2026-12-06): rank only passages the owner judged,
+        # so an unlabelled passage (relevant or not) can't count against the search
+        pool = [
+            h
+            for h in search(conn, query, vec, as_of, tickers, k=FAIR_SEARCH)
+            if h.chunk_id in q["labelled"]
+        ][:FAIR_POOL]
+        hits = pool[:k] if reranker is None else reranker(query, pool, k)
         found += len(q["relevant"] & {h.chunk_id for h in hits})
         possible += min(k, len(q["relevant"]))
     if possible == 0:

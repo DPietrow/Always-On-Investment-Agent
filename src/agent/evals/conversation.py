@@ -432,6 +432,7 @@ def run_suite(
 ) -> list[tuple[str, bool, str]]:
     owner_dsn = make_conninfo(db.owner_dsn("test"), dbname=DB)
     reader_dsn = make_conninfo(db.role_dsn("agent_reader", "test"), dbname=DB)
+    tools_dsn = make_conninfo(db.role_dsn("chat_reader", "test"), dbname=DB)
     db.recreate_test_database(owner_dsn)
     with psycopg.connect(owner_dsn) as owner:
         migrate.migrate(owner)
@@ -455,7 +456,9 @@ def run_suite(
                 outcome.transcript.append(f"ASSISTANT: {text}")
                 return str(counter[0])
 
-            bot = BotCore(OWNER, reader_dsn, llm, SimClock(NOW), send, embedder)
+            bot = BotCore(
+                OWNER, reader_dsn, llm, SimClock(NOW), send, embedder, tools_dsn=tools_dsn
+            )
             for i, step in enumerate(sc.steps):
                 if step[0] == M:
                     author, text = step[1], step[2]

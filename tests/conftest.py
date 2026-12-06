@@ -41,6 +41,20 @@ def reader_dsn(migrated_dsn: str) -> str:
     return make_conninfo(db.role_dsn("agent_reader", "test"), dbname=db.dbname_of(migrated_dsn))
 
 
+@pytest.fixture(scope="session")
+def chat_dsn(migrated_dsn: str) -> str:
+    """A genuine chat_reader login: the chat tools' role (no broker tables)."""
+    import os
+
+    from psycopg.conninfo import make_conninfo
+
+    if os.environ.get("AGENT_TEST_DSN"):  # CI: throwaway container, CI-only password
+        with psycopg.connect(migrated_dsn, autocommit=True) as c:
+            c.execute("ALTER ROLE chat_reader WITH PASSWORD 'ci-only-chat'")
+        return make_conninfo(migrated_dsn, user="chat_reader", password="ci-only-chat")
+    return make_conninfo(db.role_dsn("chat_reader", "test"), dbname=db.dbname_of(migrated_dsn))
+
+
 @pytest.fixture
 def conn(migrated_dsn: str):
     """A connection whose work is rolled back after the test."""

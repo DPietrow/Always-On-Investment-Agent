@@ -859,6 +859,7 @@ def _cmd_bot(args: argparse.Namespace) -> int:
             publish=True,
             notify=send_email,
             reranker=lambda query, hits, k: rerank(rerank_llm, query, hits, k),
+            tools_dsn=db.role_dsn("chat_reader", "live", cfg),
         )
 
     run_bot(cfg, factory, once=args.once)

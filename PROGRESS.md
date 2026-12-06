@@ -270,3 +270,9 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 - The verify check now scores the current tagger with tagging_rescore (owner rulings applied); the old check measured the share of y marks in the exported sample.
 - Cost of stricter tagging: 7 tags the owner marked correct are now "mention" level (0.6).
 - H12 retrieval: achievable recall@8 0.745 with re-ranker v2. Threshold 0.80 unchanged; the owner's conditional acceptance of 0.75 is pending (model vs owner agreement: kappa 0.28 overall, 0.61 on a held-out half).
+
+## 2026-12-06 — H15 follow-ups, H12 retrieval decision
+- Owner decision (H12): retrieval bar is achievable recall@8 >= 0.75 with the re-ranker, on the fair metric (only owner-judged passages ranked). Verify now measures exactly that (golden.RECALL_BAR). Live: hybrid 0.638; re-rank 0.745 and 0.755 on two runs (70-71 of 94), so the check sits on the bar and can flip by one passage between runs: raised with the owner.
+- Gmail: account mail (trade confirmations, statements, tax forms, transfers, security notices) is skipped at fetch, before the raw store. The rule matches 6 of 63 stored emails (4 trade confirmations, 2 statements), no newsletters. Purging the 6 already stored needs the owner's OK (permanent delete; raw.documents is append-only).
+- Plan 10.5 violation fixed (found in H15): the chat tools used agent_reader, so the model's free-form SQL read broker lots, costs and market values. Migration 0023: chat_reader login (no broker tables, no contribution amounts) + core.portfolio_weights view (weight, average cost per share, unrealized return). Tools refuse any other login. Permission matrix extended.
+- Chat: latest_price tool (end-of-day closes, point in time); query_sql lists the main tables; chat prompt v3. Live: "What is ACMR trading at?" -> last close $41.62 (2026-12-04).

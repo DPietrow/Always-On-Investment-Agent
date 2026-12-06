@@ -12,7 +12,15 @@ from psycopg import sql
 
 pytestmark = pytest.mark.db
 
-ROLES = ["ingest_writer", "broker_sync", "agent_reader", "evaluator", "scheduler", "backup"]
+ROLES = [
+    "ingest_writer",
+    "broker_sync",
+    "agent_reader",
+    "evaluator",
+    "scheduler",
+    "backup",
+    "chat_reader",
+]
 PRIVS = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"]
 CORE = [
     "core.prices_daily",
@@ -112,6 +120,20 @@ EXPECTED: dict[str, dict[str, set[str]]] = {
         **JOB_LOG,
     },
     "backup": {},  # reads only through SET ROLE pg_read_all_data (NOINHERIT)
+    # H15 (migration 0023): the chat tools' login. Weights only (plan 10.5): no broker tables
+    # and no contribution amounts; portfolio weights come from the core.portfolio_weights view.
+    "chat_reader": {
+        **{t: R for t in CORE if "broker" not in t},
+        "text.documents": R,
+        "text.doc_tickers": R,
+        "text.chunks": R,
+        "agent.signals": R,
+        "agent.runs": R,
+        "agent.recommendations": R,
+        "agent.shadow_candidates": R,
+        "agent.packets": R,
+        "agent.messages": R,
+    },
 }
 SCHEMA_USAGE = {
     "ingest_writer": {"raw", "core", "text", "agent"},
@@ -120,6 +142,7 @@ SCHEMA_USAGE = {
     "evaluator": {"core", "agent"},
     "scheduler": {"agent"},
     "backup": set(),
+    "chat_reader": {"core", "text", "agent"},
 }
 
 

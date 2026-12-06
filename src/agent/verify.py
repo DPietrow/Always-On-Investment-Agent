@@ -256,21 +256,38 @@ def _labels() -> list[CheckResult]:
             )
         )
     ret_file = golden.labels_dir() / golden.RETRIEVAL_FILE
+    recall_name = f"retrieval recall@8 >= {golden.RECALL_BAR:.2f}"
     try:
         import psycopg
 
         from agent import db
+        from agent.config import load_config
         from agent.inbox.embed import Embedder
+        from agent.inbox.rerank import rerank
+        from agent.llm import AnthropicLLM, LLMClient
 
+        cfg = load_config()
+        llm = LLMClient(AnthropicLLM(), "verify-recall", False, cfg.llm.monthly_budget_usd)
         with psycopg.connect(db.owner_dsn("live")) as conn:
-            recall = golden.recall_at_k(conn, Embedder(), SystemClock().now(), ret_file)
+            now = SystemClock().now()
+            hybrid = golden.recall_at_k(conn, Embedder(), now, ret_file)
+            recall = golden.recall_at_k(
+                conn,
+                Embedder(),
+                now,
+                ret_file,
+                reranker=lambda q, hits, k: rerank(llm, q, hits, k),
+            )
         out.append(
             CheckResult(
-                "retrieval recall@8 >= 0.80", "PASS" if recall >= 0.80 else "FAIL", f"{recall:.3f}"
+                recall_name,
+                "PASS" if recall >= golden.RECALL_BAR else "FAIL",
+                f"{recall:.3f} with the re-ranker (hybrid alone {hybrid:.3f}); "
+                "owner set the bar at 0.75 (H12, 2026-12-06)",
             )
         )
     except (FileNotFoundError, ValueError):
-        out.append(CheckResult("retrieval recall@8 >= 0.80", "MANUAL", "needs owner labels (H12)"))
+        out.append(CheckResult(recall_name, "MANUAL", "needs owner labels (H12)"))
     return out
 
 

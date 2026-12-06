@@ -65,6 +65,7 @@ class BotCore:
         publish: bool = False,
         notify=None,
         reranker=None,
+        tools_dsn: str | None = None,
     ) -> None:
         self.owner_id, self.reader_dsn, self.llm, self.clock = owner_id, reader_dsn, llm, clock
         self.send, self.embedder = send, embedder
@@ -76,6 +77,9 @@ class BotCore:
         # after an approved commit: push + open the PR, then e-mail the owner (notify)
         self.publish, self.notify = publish, notify
         self.reranker = reranker  # Haiku re-ranking for the search tool (None: hybrid order)
+        # the chat tools' login (chat_reader: no broker tables). Without one, tool calls are
+        # refused by the role check rather than run with the bot's broader agent_reader login
+        self.tools_dsn = tools_dsn or reader_dsn
 
     # -- storage ---------------------------------------------------------------------------
 
@@ -151,7 +155,7 @@ class BotCore:
                     "SELECT report_text FROM agent.runs WHERE run_id = %s", (run_id,)
                 ).fetchone()
                 report = row[0] if row else None
-            ctx = ToolContext(self.reader_dsn, self.clock.now(), self.embedder, self.reranker)
+            ctx = ToolContext(self.tools_dsn, self.clock.now(), self.embedder, self.reranker)
             try:
                 reply = respond(
                     self.llm,

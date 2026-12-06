@@ -37,6 +37,9 @@ EXPECTED = {
     "available_at",
     "core.broker_txns": "txn_id account_alias trade_date action ticker quantity price amount "
     "available_at",
+    # view (0023): weights only, no quantities or dollar amounts
+    "core.portfolio_weights": "as_of available_at account_alias ticker weight "
+    "avg_cost_per_share unrealized_return",
     "text.documents": "doc_id raw_id source doc_type published_at available_at known_at title "
     "trust_tier cluster_id",
     "text.doc_tickers": "doc_id ticker relevance",

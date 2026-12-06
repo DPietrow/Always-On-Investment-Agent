@@ -1,8 +1,9 @@
 """Read-only chat tools (P4.2).
 
-Every tool runs as the ``agent_reader`` role in a READ ONLY transaction with a statement
-timeout, so no tool can write anywhere regardless of what the model asks for. Tool output is
-data for the model; the model can only *propose* memory items (a separate, narrow path).
+Every tool runs as the ``chat_reader`` role (no broker tables: weights only) in a READ ONLY
+transaction with a statement timeout, so no tool can write anywhere or read dollar balances,
+whatever the model asks for. Tool output is data for the model; the model can only *propose*
+memory items (a separate, narrow path).
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ FORBIDDEN_SQL = re.compile(
     r"pg_reload_conf|current_setting)\b",
     re.I,
 )
-TOOL_ROLE = "agent_reader"
+TOOL_ROLE = "chat_reader"  # no broker tables: weights only (plan 10.5, migration 0023)
 
 
 class ToolError(RuntimeError):
@@ -171,17 +172,31 @@ def pick_performance(ctx: ToolContext, ticker: str) -> list[dict]:
 
 
 def positions(ctx: ToolContext) -> list[dict]:
-    """Weights only (never dollar balances): the LLM sees portfolio weights (plan 10.5)."""
+    """Weights only (never dollar balances, plan 10.5): weight, average cost per share and
+    unrealized return from the latest broker snapshot (chat_reader can't read broker tables)."""
     return _run(
         ctx,
         """
-        WITH latest AS (SELECT max(as_of) AS as_of FROM core.broker_positions
+        WITH latest AS (SELECT max(as_of) AS as_of FROM core.portfolio_weights
                         WHERE available_at <= %s)
-        SELECT b.ticker, round((b.market_value / sum(b.market_value) OVER ())::numeric, 4)
-               AS weight
-        FROM core.broker_positions b, latest WHERE b.as_of = latest.as_of
-        ORDER BY weight DESC""",
+        SELECT w.ticker, w.weight, w.avg_cost_per_share, w.unrealized_return,
+               w.as_of AS snapshot
+        FROM core.portfolio_weights w, latest WHERE w.as_of = latest.as_of
+        ORDER BY w.weight DESC NULLS LAST""",
         (ctx.as_of,),
+    )
+
+
+def latest_price(ctx: ToolContext, ticker: str) -> list[dict]:
+    """The last daily closes known at this moment (end-of-day data: no intraday quotes)."""
+    return _run(
+        ctx,
+        """
+        SELECT ticker, date, close, volume, source
+        FROM core.prices_daily
+        WHERE ticker = %s AND available_at <= %s
+        ORDER BY date DESC LIMIT 5""",
+        (ticker.upper().strip(), ctx.as_of),
     )
 
 
@@ -192,13 +207,17 @@ TOOLS: dict[str, Callable] = {
     "get_packet": get_packet,
     "pick_performance": pick_performance,
     "positions": positions,
+    "latest_price": latest_price,
 }
 
 SCHEMAS = [
     {
         "name": "query_sql",
-        "description": "Run one read-only SELECT against the research "
-        "database (schemas core, text, agent). Max 50 rows.",
+        "description": "Run one read-only SELECT against the research database. Max 50 "
+        "rows. Main tables: core.prices_daily (ticker, date, close, volume), core.securities "
+        "(ticker, name), core.company_profile, core.fundamentals, core.estimates_snap, "
+        "core.events, core.insider_txns, core.macro_obs, core.portfolio_weights, "
+        "text.documents, agent.runs, agent.recommendations, agent.signals.",
         "input_schema": {
             "type": "object",
             "properties": {"sql": {"type": "string"}},
@@ -253,8 +272,20 @@ SCHEMAS = [
     },
     {
         "name": "positions",
-        "description": "Current taxable-account portfolio weights.",
+        "description": "Current taxable-account holdings: weight, average cost per share and "
+        "unrealized return (weights only: share counts and dollar balances are not available).",
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "latest_price",
+        "description": "The most recent daily closing prices for a ticker (last 5 trading "
+        "days, end-of-day data: no intraday quotes). Use for 'what is X trading at'.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"ticker": {"type": "string"}},
+            "required": ["ticker"],
+            "additionalProperties": False,
+        },
     },
 ]
 
