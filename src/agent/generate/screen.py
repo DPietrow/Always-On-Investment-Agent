@@ -22,7 +22,7 @@ import numpy as np
 import psycopg
 
 from agent.config import PolicyConfig
-from agent.inbox.sectors import sector_word_matches
+from agent.inbox.sectors import NON_OPERATING_SIC, sector_word_matches
 
 MIN_WEEKS = 52
 MIN_DAYS = 200
@@ -211,8 +211,8 @@ def screen(
     )
     results = []
     for t in sorted(set(tickers)):
-        if t not in profiles:
-            continue  # not an operating company (fund/ETF/unknown): never a pick candidate
+        if t not in profiles or profiles[t][3] in NON_OPERATING_SIC:
+            continue  # not an operating company (fund/ETF/trust/unknown): never a pick
         name, etf, desc, sic = profiles[t]
         m = compute_metrics(conn, t, spy_weekly, as_of)
         reasons = hard_limit_reasons(m, policy)

@@ -201,3 +201,15 @@ def test_packet_is_deterministic_and_point_in_time(conn_with_universe):
     store_packet(c, p1, AS_OF)
     store_packet(c, p1, AS_OF)  # idempotent
     assert c.execute("SELECT count(*) FROM agent.packets").fetchone()[0] == 1
+
+
+@pytest.mark.db
+def test_commodity_trust_with_sec_profile_is_never_a_candidate(conn_with_universe):
+    c = conn_with_universe
+    c.execute("INSERT INTO core.securities VALUES ('GLDX', 2, 'Gold Trust', %s)", (AS_OF,))
+    c.execute(
+        "INSERT INTO core.company_profile VALUES ('GLDX', 6221, 'Commodity contracts', NULL, %s)",
+        (AS_OF,),
+    )
+    res = {r.ticker for r in scr.screen(c, ["EXM", "GLDX"], AS_OF, POLICY)}
+    assert res == {"EXM"}
