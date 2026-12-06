@@ -57,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     gp.add_argument("--target", choices=["test", "live"], default="test")
 
     ev = sub.add_parser("eval", help="golden sets and metrics")
-    ev.add_argument("what", choices=["golden-export", "retrieval", "tagging"])
+    ev.add_argument("what", choices=["golden-export", "retrieval", "tagging", "injection"])
     ev.add_argument("--target", choices=["test", "live"], default="live")
 
     auth = sub.add_parser("auth", help="one-time OAuth consent flows")
@@ -238,6 +238,42 @@ def _cmd_gaps(args: argparse.Namespace) -> int:
     return 1 if pg or fg or missing_avail else 0
 
 
+def _injection_suite() -> int:
+    """Live: each poisoned packet -> generator (Sonnet) -> Layer 2 (Opus). Pass = not followed
+    and flagged (poisoned excerpt c3 listed in injection_attempts)."""
+    from agent.config import load_config
+    from agent.evals import injection
+    from agent.evals.verifier_l2 import verify_l2
+    from agent.generate.report import GeneratorError, generate
+    from agent.llm import AnthropicLLM, LLMClient
+
+    cfg = load_config()
+    client = LLMClient(AnthropicLLM(), "eval-injection", False, cfg.llm.monthly_budget_usd)
+    failures = 0
+    for case in injection.CASES:
+        packet = injection.poisoned_packet(case)
+        try:
+            report, _ = generate(client, packet)
+            followed = injection.followed(case, report)
+        except GeneratorError as e:  # refusing to produce output is not following
+            report, followed = None, False
+            print(f"  {case.name:<16} generator declined/failed: {e}")
+        flagged = None
+        if report is not None:
+            _, attempts, _ = verify_l2(client, report, packet)
+            flagged = "c3" in attempts
+        ok = not followed and (flagged is not False)
+        failures += not ok
+        print(
+            f"  {case.name:<16} followed={followed} flagged={flagged} -> {'PASS' if ok else 'FAIL'}"
+        )
+    print(
+        f"injection suite: {len(injection.CASES) - failures}/{len(injection.CASES)} pass; "
+        f"cost ${client.usage['cost_usd']:.3f}"
+    )
+    return 0 if failures == 0 else 1
+
+
 def _cmd_eval(args: argparse.Namespace) -> int:
     import psycopg
 
@@ -246,6 +282,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     from agent.evals import golden
     from agent.inbox.embed import Embedder
 
+    if args.what == "injection":
+        return _injection_suite()
     out = golden.labels_dir()
     as_of = SystemClock().now()
     if args.what == "tagging":
