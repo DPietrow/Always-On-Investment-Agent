@@ -323,11 +323,11 @@ def _rubric_approved() -> CheckResult:
     v = load_prompt("verifier_rubric").version
     if "draft" in v:
         return CheckResult(
-            "rubric v0 approved by owner (H13)",
+            "rubric approved by owner (H13)",
             "MANUAL",
             f"prompts/verifier_rubric.md is {v}: owner review pending",
         )
-    return CheckResult("rubric v0 approved by owner (H13)", "PASS", v)
+    return CheckResult("rubric approved by owner (H13)", "PASS", v)
 
 
 # ------------------------------------------------------------------------------- phase 4

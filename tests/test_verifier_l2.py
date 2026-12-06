@@ -37,9 +37,10 @@ def test_parse_l2_rejects_malformed(bad):
         parse_l2(bad)
 
 
-def test_rubric_is_a_draft_for_owner_review():
+def test_rubric_is_the_owner_approved_version():
     p = load_prompt("verifier_rubric")
-    assert p.model == "claude-opus-5-5" and p.version.startswith("v0")
+    assert p.model == "claude-opus-5-5" and p.version == "v1"  # approved by the owner (H13)
+    assert "draft" not in p.text.lower()
 
 
 class Backend:

@@ -46,6 +46,9 @@ class ReportDeps:
     # Production: L1 scores are written by the evaluator role (agent_reader may not write
     # agent.verifier_scores). None: store on the job's own connection (tests, simulations).
     scores_dsn: str | None = None
+    # Layer 2 (owner-approved rubric, Opus): scores every posted report afterwards; it never
+    # delays or blocks the post. (report, packet) -> (checks, injection_attempts, data).
+    l2: Callable[[Report, Packet], tuple] | None = None
 
 
 def anchor_arrived(conn: psycopg.Connection, day: dt.date, now: dt.datetime) -> bool:
@@ -198,7 +201,40 @@ def run_report(ctx: JobContext, deps: ReportDeps, kind: str = "report") -> int |
     if not buy:
         record_control(conn, packet, posted_at, ctx.mode, deps.cfg.policy.picks_per_period[1])
     conn.commit()
+    if deps.l2 is not None:
+        _layer2(ctx, deps, run_id, report, packet, kind, day)
     return run_id
+
+
+def _layer2(ctx, deps: ReportDeps, run_id: int, report, packet, kind: str, day) -> None:
+    """Score the posted report with the rubric; flag injection findings in #log. Best effort:
+    a failure is logged, the report stays posted."""
+    from agent.evals import verifier_l2 as l2
+    from agent.llm import load_prompt
+
+    try:
+        checks, attempts, data = deps.l2(report, packet)
+    except Exception as e:
+        _log(deps, f"Layer 2 scoring of {kind} {day} (run {run_id}) failed: {str(e)[:200]}")
+        return
+    version = load_prompt("verifier_rubric").version
+    now = ctx.clock.now()
+    if deps.scores_dsn:
+        with psycopg.connect(deps.scores_dsn) as ec:
+            l2.store_l2(ec, run_id, data, version, now)
+    else:
+        l2.store_l2(ctx.conn, run_id, data, version, now)
+        ctx.conn.commit()
+    failed = [c.name for c in checks if not c.passed]
+    if attempts or "injection_check" in failed:
+        _log(
+            deps,
+            f"⚠️ {kind} {day} (run {run_id}): Layer 2 found possible injection attempts "
+            f"in excerpts {attempts[:8]}; injection_check "
+            f"{'FAILED' if 'injection_check' in failed else 'passed'}.",
+        )
+    elif failed:
+        _log(deps, f"{kind} {day} (run {run_id}): Layer 2 scored below 4 on {', '.join(failed)}.")
 
 
 def _log(deps: ReportDeps, text: str) -> None:

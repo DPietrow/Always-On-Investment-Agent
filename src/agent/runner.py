@@ -120,13 +120,25 @@ def _offsite(rt: Runtime, ctx: JobContext) -> None:
     )
 
 
+def _layer2(rt: Runtime):
+    """Layer 2 scorer with its own budget-guarded client (not essential: it stops at the cap,
+    the report doesn't)."""
+    from agent.evals.verifier_l2 import verify_l2
+    from agent.llm import AnthropicLLM, LLMClient
+
+    client = LLMClient(AnthropicLLM(), "verifier-l2", False, rt.cfg.llm.monthly_budget_usd)
+    return lambda report, packet: verify_l2(client, report, packet)
+
+
 def _report(rt: Runtime, ctx: JobContext) -> None:
     from agent.generate.report_job import ReportDeps, run_report
     from agent.inbox.embed import Embedder
     from agent.llm import AnthropicLLM, LLMClient
 
     llm = LLMClient(AnthropicLLM(), "report", False, rt.cfg.llm.monthly_budget_usd)
-    deps = ReportDeps(rt.cfg, Embedder(), llm, rt.outbox(), scores_dsn=rt.dsn("evaluator"))
+    deps = ReportDeps(
+        rt.cfg, Embedder(), llm, rt.outbox(), scores_dsn=rt.dsn("evaluator"), l2=_layer2(rt)
+    )
     ctx.extra["run_id"] = run_report(ctx, deps)
 
 
@@ -199,7 +211,9 @@ def _buy_candidates(rt: Runtime, ctx: JobContext) -> None:
     from agent.llm import AnthropicLLM, LLMClient
 
     llm = LLMClient(AnthropicLLM(), "buy-candidates", False, rt.cfg.llm.monthly_budget_usd)
-    deps = ReportDeps(rt.cfg, Embedder(), llm, rt.outbox(), scores_dsn=rt.dsn("evaluator"))
+    deps = ReportDeps(
+        rt.cfg, Embedder(), llm, rt.outbox(), scores_dsn=rt.dsn("evaluator"), l2=_layer2(rt)
+    )
     ctx.extra["run_id"] = run_report(ctx, deps, kind="buy-candidates")
 
 
