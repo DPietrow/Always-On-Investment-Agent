@@ -167,6 +167,10 @@ def _sync_portfolio(rt: Runtime, ctx: JobContext) -> None:
         ctx.conn, api, rt.cfg.broker.taxable_account_name, rt.cfg.broker.taxable_alias, rt.clock
     )
     ctx.extra["sync"] = stats
+    from agent.portfolio.reconcile import after_sync
+
+    for question in after_sync(ctx.conn, rt.clock.now()):
+        rt.outbox().post("chat", question)
 
 
 HANDLERS: dict[str, Callable[[Runtime, JobContext], object]] = {

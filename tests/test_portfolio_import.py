@@ -20,10 +20,10 @@ def _t(day, key):
 @pytest.mark.db
 def test_csv_only_fills_history_before_snaptrade(migrated_dsn):
     with psycopg.connect(migrated_dsn) as c:
-        c.execute("TRUNCATE core.broker_txns")
+        c.execute("TRUNCATE core.broker_txns CASCADE")
         txns = [_t(dt.date(2026, 1, 5), "fidelity:a"), _t(dt.date(2026, 3, 2), "fidelity:b")]
         assert import_history(c, txns, "taxable", NOW) == 2  # no SnapTrade data: all
-        c.execute("TRUNCATE core.broker_txns")
+        c.execute("TRUNCATE core.broker_txns CASCADE")
         c.execute(
             "INSERT INTO core.broker_txns (txn_id, account_alias, trade_date, action,"
             " available_at) VALUES ('snaptrade:x', 'taxable', '2026-02-01', 'BUY', %s)",

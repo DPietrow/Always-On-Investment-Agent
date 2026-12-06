@@ -122,6 +122,12 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
         simulated=ctx.mode == "simulated",
         warning=None if l1.passed(checks) else l1.feedback(checks),
     )
+    # P6.3: broker trades the owner didn't mention get one deterministic question line.
+    from agent.portfolio import reconcile
+
+    question_ids, question = reconcile.report_questions(conn)
+    if question:
+        parts.append(question)
     run_id = conn.execute(
         """INSERT INTO agent.runs (job_name, run_date, mode, prompt_version, model,
                packet_hash, report_text, tokens_in, tokens_out, cost_usd, created_at)
@@ -170,6 +176,7 @@ def run_report(ctx: JobContext, deps: ReportDeps) -> int | None:
             posted_at,
         ),
     )
+    reconcile.mark_mentioned(conn, question_ids, posted_at)
     record_recommendations(conn, run_id, report, packet, posted_at, prompt.version)
     record_control(conn, packet, posted_at, ctx.mode, deps.cfg.policy.picks_per_period[1])
     conn.commit()

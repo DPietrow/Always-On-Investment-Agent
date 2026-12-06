@@ -24,6 +24,9 @@ EXPECTED = {
     "core.company_profile": "ticker sic sic_description sector_etf available_at",
     "core.listings": "ticker first_date source available_at",
     "agent.packets": "packet_hash run_date as_of body created_at",
+    "agent.trade_claims": (
+        "claim_id source source_msg_id ticker side claimed_at status syncs_seen txn_id resolved_at"
+    ),
     "core.events": "event_id ticker event_type event_date known_at payload dedupe_key available_at",
     "core.broker_positions": "as_of account_alias ticker quantity cost_basis market_value "
     "available_at",

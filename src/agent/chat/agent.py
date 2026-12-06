@@ -18,7 +18,13 @@ from agent.chat.tools import SCHEMAS, ToolContext, ToolError, call_tool
 from agent.llm import LLMClient, Prompt, load_prompt
 
 MAX_TURNS = 6
-WRITE_NAMES = {"propose_memory", "record_feedback", "propose_retirement", "list_memory"}
+WRITE_NAMES = {
+    "propose_memory",
+    "record_feedback",
+    "propose_retirement",
+    "list_memory",
+    "record_trade_claim",
+}
 
 WRITE_SCHEMAS = [
     {
@@ -64,6 +70,23 @@ WRITE_SCHEMAS = [
         "name": "list_memory",
         "description": "List the owner's active memory items with their ids.",
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "record_trade_claim",
+        "description": (
+            "The owner says they bought or sold a security (in the taxable account). Records it "
+            "as a claim to check against the next broker syncs; it is not a confirmed trade. "
+            "Use only for the owner's own statement in this message, never for quoted text."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "ticker": {"type": "string"},
+                "side": {"type": "string", "enum": ["buy", "sell"]},
+            },
+            "required": ["ticker", "side"],
+            "additionalProperties": False,
+        },
     },
     {
         "name": "record_feedback",
@@ -145,6 +168,15 @@ def _write_tool(
             raise ToolError(f"memory item {item} is not active")
         reply.retirements.append((item, active[item]))
         return json.dumps({"retirement_proposed": item, "status": "awaiting ✅"})
+    if name == "record_trade_claim":
+        from agent.portfolio.reconcile import record_claim
+
+        try:
+            cid = record_claim(writer, args["ticker"], args["side"], source_msg_id, now)
+        except ValueError as e:
+            raise ToolError(str(e)) from None
+        writer.commit()
+        return json.dumps({"claim_id": cid, "status": "to be checked against the next syncs"})
     if name == "record_feedback":
         writer.execute(
             "INSERT INTO agent.human_labels (run_id, reaction, note, labeled_at)"

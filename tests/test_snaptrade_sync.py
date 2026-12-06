@@ -67,7 +67,7 @@ class FakeAPI:
 @pytest.fixture
 def conn(migrated_dsn):
     with psycopg.connect(migrated_dsn) as c:
-        c.execute("TRUNCATE core.broker_positions, core.broker_txns")
+        c.execute("TRUNCATE core.broker_positions, core.broker_txns CASCADE")
         c.commit()
         yield c
 
