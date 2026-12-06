@@ -34,6 +34,9 @@ REQUIRED_KEYS = {
     "splitFactor",
 }
 REFETCH_DAYS = 5
+# Beta needs 2 years of weekly returns: a full (non-incremental) fetch also loads this much
+# history before the start date. Point-in-time is unaffected (each bar is visible from its date).
+PRICE_LOOKBACK = dt.timedelta(days=2 * 365 + 45)
 RATE = (48, 3600.0)  # free tier: 50 requests/hour
 log = structlog.get_logger()
 
@@ -69,7 +72,7 @@ class TiingoPrices:
             begin = (
                 max(self.start, last - dt.timedelta(days=REFETCH_DAYS))
                 if incremental
-                else self.start
+                else self.start - PRICE_LOOKBACK
             )
             if begin > end:
                 continue

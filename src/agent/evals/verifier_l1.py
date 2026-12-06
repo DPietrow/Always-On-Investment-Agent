@@ -87,7 +87,9 @@ def _packet_numbers(packet: Packet) -> list[float]:
 
 
 def _matches(value: float, allowed: list[float]) -> bool:
-    return any(abs(value - a) <= max(0.06, abs(a) * 0.01) for a in allowed)
+    # Magnitudes are compared: prose carries direction in words ("fell 1.79%" for -0.0179).
+    v = abs(value)
+    return any(abs(v - abs(a)) <= max(0.06, abs(a) * 0.01) for a in allowed)
 
 
 def _report_texts(report: Report) -> list[str]:

@@ -169,7 +169,7 @@ def test_generate_uses_packet_and_feedback():
     backend = Backend("Here you go:\n" + json.dumps(GOOD))
     client = LLMClient(backend, "report", True, 45.0)
     report, prompt = generate(client, PACKET, feedback="- citation c999 not in packet")
-    assert report.items[0].ticker == "EXM" and prompt.version == "v2"
+    assert report.items[0].ticker == "EXM" and prompt.version == "v3"
     assert "<packet>" in backend.users[0] and "c999 not in packet" in backend.users[0]
     assert client.usage["cost_usd"] > 0
 
