@@ -11,6 +11,7 @@ from psycopg.types.json import Jsonb
 
 from agent.clock import SimClock, at_et
 from agent.config import PolicyConfig
+from agent.evals.verifier_l1 import Check
 from agent.generate.report import GeneratorError
 from agent.generate.report_job import ReportDeps, run_report
 from agent.inbox.embed import EMBED_DIMS
@@ -54,7 +55,9 @@ class Emb:
 @pytest.fixture
 def conn(migrated_dsn):
     with psycopg.connect(migrated_dsn) as c:
-        c.execute("TRUNCATE text.documents, agent.runs, agent.packets CASCADE")
+        c.execute(
+            "TRUNCATE text.documents, agent.runs, agent.packets, agent.verifier_scores CASCADE"
+        )
         c.execute("DELETE FROM agent.job_runs WHERE job_name = 'report'")
         c.commit()
         yield c
@@ -98,6 +101,12 @@ def test_newsletter_present_posts_without_banner(conn):
     ).fetchone()
     assert run[0] == "v1" and run[1] == "claude-sonnet-5-5" and run[2] and float(run[3]) > 0
     assert deps.outbox.threads[0][1].startswith(f"[SIM] Report {DAY} · run ")
+    thread = conn.execute("SELECT thread_id, run_id FROM agent.messages").fetchone()
+    assert (
+        thread[0]
+        and thread[1]
+        == conn.execute("SELECT run_id FROM agent.runs WHERE job_name='report'").fetchone()[0]
+    )
     assert "Simulation over historical data" in text
 
 
@@ -164,13 +173,45 @@ def test_after_noon_nothing_is_posted(conn):
     assert deps.llm.usage["cost_usd"] == 0
 
 
-def test_verify_failure_triggers_one_regeneration(conn):
+FAIL = [Check("citations", False, "not in packet: ['c999']"), Check("numbers", True, "ok")]
+PASS = [Check("citations", True, "ok"), Check("numbers", True, "ok")]
+
+
+def test_l1_failure_then_pass_regenerates_once_without_warning(conn):
     _newsletter(conn, at_et(DAY, 8, 15))
     model = Model()
     deps = _deps(model)
-    deps.verify = lambda report, packet: (False, "- cite c999 not in packet")
-    _run(conn, SimClock(at_et(DAY, 8, 30)), deps)
+    answers = iter([FAIL, PASS])
+    deps.verify = lambda report, packet: next(answers)
+    assert _run(conn, SimClock(at_et(DAY, 8, 30)), deps).status == "success"
     assert model.calls == 2
+    assert "Automated checks" not in deps.outbox.posts[0][1]
+
+
+def test_l1_failing_twice_posts_with_warning_and_scores(conn):
+    _newsletter(conn, at_et(DAY, 8, 15))
+    model = Model()
+    deps = _deps(model)
+    deps.verify = lambda report, packet: FAIL
+    assert _run(conn, SimClock(at_et(DAY, 8, 30)), deps).status == "success"
+    assert model.calls == 2  # exactly one regeneration
+    first = deps.outbox.posts[0][1]
+    assert "⚠️ **Automated checks still failed after one retry" in first
+    assert "citations" in first
+    scores = conn.execute(
+        "SELECT check_name, passed, layer FROM agent.verifier_scores ORDER BY check_name"
+    ).fetchall()
+    assert scores == [("citations", False, 1), ("numbers", True, 1)]
+
+
+def test_default_verifier_is_layer1(conn):
+    _newsletter(conn, at_et(DAY, 8, 15))
+    deps = _deps()
+    _run(conn, SimClock(at_et(DAY, 8, 30)), deps)
+    names = {r[0] for r in conn.execute("SELECT check_name FROM agent.verifier_scores")}
+    assert {"citations", "numbers", "tickers", "picks", "constraints", "format"} <= names
+    control = conn.execute("SELECT count(*) FROM agent.runs WHERE job_name='control'").fetchone()[0]
+    assert control == 1  # control arm logged on the same date
 
 
 def test_generator_error_type():
