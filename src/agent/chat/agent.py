@@ -3,11 +3,16 @@
 Write tools: ``propose_memory`` (inserts a *proposed* item; RLS allows nothing else, and it
 becomes active only on the owner's ✅) and ``record_feedback`` (a human label on a run).
 Pasted text is fenced as untrusted data; in a report thread the report is given as context.
+
+``fetch_company_documents`` (when the bot provides a fetcher) ingests one company's call
+transcripts and 10-K/10-Q sections on demand through its own ``ingest_writer`` connection
+(``agent.inbox.ondemand``); the model only supplies a ticker.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import psycopg
@@ -17,7 +22,7 @@ from agent.chat.memory import Proposal
 from agent.chat.tools import SCHEMAS, ToolContext, ToolError, call_tool
 from agent.llm import LLMClient, Prompt, load_prompt
 
-MAX_TURNS = 6
+MAX_TURNS = 8  # a full evaluation: search, fetch, search again, numbers, price, fit
 WRITE_NAMES = {
     "propose_memory",
     "record_feedback",
@@ -131,6 +136,26 @@ WRITE_SCHEMAS = [
 ]
 
 
+FETCH_NAME = "fetch_company_documents"
+FETCH_SCHEMA = {
+    "name": FETCH_NAME,
+    "description": (
+        "Download a company's latest earnings-call transcripts (up to 2) and its 10-K/10-Q "
+        "sections from the last ~13 months (MD&A, risk factors) plus XBRL facts, and index "
+        "them for search_text. Use it when search_text finds no transcript or filing text for "
+        "a company you are evaluating; then search again. Takes up to a minute or two."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {"ticker": {"type": "string"}},
+        "required": ["ticker"],
+        "additionalProperties": False,
+    },
+}
+
+Fetcher = Callable[[str], dict]
+
+
 @dataclass
 class Reply:
     text: str
@@ -236,12 +261,14 @@ def respond(
     source_msg_id: int | None = None,
     thread_report: str | None = None,
     prompt: Prompt | None = None,
+    fetcher: Fetcher | None = None,
 ) -> Reply:
     prompt = prompt or load_prompt("chat")
     messages = build_messages(history, owner_text, thread_report)
     reply = Reply("")
+    schemas = SCHEMAS + WRITE_SCHEMAS + ([FETCH_SCHEMA] if fetcher else [])
     for _ in range(MAX_TURNS):
-        resp = client.converse(prompt, messages, SCHEMAS + WRITE_SCHEMAS)
+        resp = client.converse(prompt, messages, schemas)
         if resp.stop_reason == "refusal":
             reply.text = "I can't help with that one."
             return reply
@@ -255,7 +282,11 @@ def respond(
                 continue
             reply.tools_used.append(block.name)
             try:
-                if block.name in WRITE_NAMES:
+                if block.name == FETCH_NAME:
+                    if fetcher is None:
+                        raise ToolError("document fetching is unavailable")
+                    out = json.dumps(fetcher(str(dict(block.input).get("ticker", ""))), default=str)
+                elif block.name in WRITE_NAMES:
                     out = _write_tool(
                         writer, block.name, dict(block.input), source_msg_id, tools_ctx.as_of, reply
                     )

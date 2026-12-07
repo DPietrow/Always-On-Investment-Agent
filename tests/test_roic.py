@@ -97,3 +97,54 @@ def test_ingest_transcripts_once(migrated_dsn):
         ingest(src(), ctx, stats)
         assert stats.fetched == 0  # already stored: the transcript is not requested again
         assert all("/transcript/" not in p for p in calls[n_calls:])
+
+
+@pytest.mark.db
+def test_expanded_run_asks_only_due_tickers(migrated_dsn):
+    """Live runs cover the discovery universe but skip a ticker whose newest transcript is
+    recent (the next call is ~a quarter away)."""
+    listed = []
+
+    def handler(request):
+        p = request.url.path
+        if "/list/" in p:
+            t = p.rsplit("/", 1)[-1]
+            listed.append(t)
+            if t != "EXM":
+                return httpx.Response(200, json=[])
+            return httpx.Response(
+                200, json=[{"symbol": "EXM", "year": 2026, "quarter": 1, "date": "2026-04-28"}]
+            )
+        return httpx.Response(
+            200,
+            json={
+                "symbol": "EXM",
+                "year": 2026,
+                "quarter": 1,
+                "date": "2026-04-28",
+                "content": TRANSCRIPT,
+            },
+        )
+
+    with psycopg.connect(migrated_dsn) as conn:
+        conn.execute("TRUNCATE text.documents CASCADE")
+        conn.execute("DELETE FROM agent.job_runs WHERE job_name = 'source:roic'")
+        conn.execute("ALTER TABLE raw.documents DISABLE TRIGGER documents_immutable")
+        conn.execute("DELETE FROM raw.documents WHERE source = 'roic'")
+        conn.execute("ALTER TABLE raw.documents ENABLE TRIGGER documents_immutable")
+        conn.commit()
+
+        def run(day):
+            clock = SimClock(at_et(day, 18))
+            http = HttpClient("roic", transport=httpx.MockTransport(handler), clock=clock)
+            src = RoicTranscripts(["EXM", "NEW"], "k", http, expand=True)
+            assert ingest(src, JobContext(conn, clock, "live")).status == "success"
+
+        run(dt.date(2026, 4, 29))  # nothing stored yet: both asked
+        assert {"EXM", "NEW"} <= set(listed)
+        listed.clear()
+        run(dt.date(2026, 5, 10))  # EXM's call was 12 days ago: not due
+        assert "EXM" not in listed and "NEW" in listed
+        listed.clear()
+        run(dt.date(2026, 7, 20))  # 83 days on: the next call is close
+        assert "EXM" in listed

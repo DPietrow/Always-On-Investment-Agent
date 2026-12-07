@@ -43,6 +43,11 @@ FACT_CONCEPTS = (
     "StockholdersEquity",
 )
 REFETCH = dt.timedelta(days=3)
+# A ticker with no stored 10-K/10-Q (new to the discovery universe, or fetched on demand) gets
+# its reports from this far back: the latest 10-K and the 10-Qs since. Only the report forms:
+# Form 4 and 8-K history isn't worth hundreds of requests per name.
+CATCH_UP = dt.timedelta(days=400)
+REPORT_FORMS = frozenset(SECTIONS)
 log = structlog.get_logger()
 
 SectionsFetcher = Callable[[int, str, str], dict[str, str]]
@@ -128,14 +133,21 @@ class EdgarFilings:
         start: dt.date,
         end: dt.date | None = None,
         sections: SectionsFetcher | None = None,
+        forms: frozenset[str] | None = None,
+        expand: bool | None = None,
     ) -> None:
+        """``forms``: limit to these forms (default all of FORMS). ``expand``: add the
+        discovery universe (default: live runs, i.e. no explicit ``end``)."""
         self.tickers, self.http, self.start, self.end = list(tickers), http, start, end
         self.sections = sections
+        self.forms = FORMS if forms is None else frozenset(forms) & FORMS
+        self.expand = end is None if expand is None else expand
         self._ciks: dict[str, int] = {}
+        self._with_reports: set[str] = set()
         self.skipped: list[str] = []
 
     def bind(self, conn: psycopg.Connection) -> None:
-        if self.end is None:  # live runs add the discovery universe; backfills are exact
+        if self.expand:  # live runs add the discovery universe; backfills are exact
             from agent.inbox.discovery import expand
 
             self.tickers = expand(conn, self.tickers)
@@ -144,6 +156,14 @@ class EdgarFilings:
                 "SELECT ticker, cik FROM core.securities WHERE ticker = ANY(%s)", (self.tickers,)
             )
         )
+        self._with_reports = {
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT payload->'filing'->>'ticker' FROM raw.documents"
+                " WHERE source = %s AND payload->>'kind' = 'report'",
+                (self.name,),
+            )
+        }
 
     def fetch(self, since: str | None, clock: Clock) -> Iterator[Payload]:
         end = self.end or clock.today()
@@ -172,13 +192,24 @@ class EdgarFilings:
                     },
                     watermark=end.isoformat(),
                 )
+            # no reports stored for this ticker yet: reach back for its latest 10-K/10-Qs
+            catch_up = (
+                max(self.start, end - CATCH_UP)
+                if incremental and t not in self._with_reports
+                else None
+            )
             accepted: dict[str, dt.datetime] = {}
             for i, acc in enumerate(recent["accessionNumber"]):
                 form = recent["form"][i]
                 filed = parse_date(recent["filingDate"][i])
                 when = acceptance_time(recent["acceptanceDateTime"][i])
                 accepted[acc] = when
-                if form not in FORMS or not (begin <= filed <= end):
+                if form not in self.forms or filed > end:
+                    continue
+                in_window = filed >= begin or (
+                    catch_up is not None and form in REPORT_FORMS and filed >= catch_up
+                )
+                if not in_window:
                     continue
                 filing = {
                     "ticker": t,

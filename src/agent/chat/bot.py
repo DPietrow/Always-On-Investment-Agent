@@ -66,6 +66,7 @@ class BotCore:
         notify=None,
         reranker=None,
         tools_dsn: str | None = None,
+        fetcher=None,
     ) -> None:
         self.owner_id, self.reader_dsn, self.llm, self.clock = owner_id, reader_dsn, llm, clock
         self.send, self.embedder = send, embedder
@@ -80,6 +81,8 @@ class BotCore:
         # the chat tools' login (chat_reader: no broker tables). Without one, tool calls are
         # refused by the role check rather than run with the bot's broader agent_reader login
         self.tools_dsn = tools_dsn or reader_dsn
+        # on-demand transcripts/filings for chat (agent.inbox.ondemand; its own ingest login)
+        self.fetcher = fetcher
 
     # -- storage ---------------------------------------------------------------------------
 
@@ -165,6 +168,7 @@ class BotCore:
                     m.content,
                     source_msg_id=msg_id,
                     thread_report=report,
+                    fetcher=self.fetcher,
                 )
             except Exception as e:
                 conn.rollback()

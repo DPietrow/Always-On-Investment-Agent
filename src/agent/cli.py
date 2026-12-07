@@ -847,19 +847,22 @@ def _cmd_bot(args: argparse.Namespace) -> int:
     rerank_llm = LLMClient(AnthropicLLM(), "rerank", False, cfg.llm.monthly_budget_usd)
 
     def factory(send):
+        from agent.inbox.ondemand import live_fetcher
         from agent.notify import send_email
 
+        embedder = Embedder()
         return BotCore(
             cfg.discord.owner_user_id,
             reader,
             llm,
             SystemClock(),
             send,
-            Embedder(),
+            embedder,
             publish=True,
             notify=send_email,
             reranker=lambda query, hits, k: rerank(rerank_llm, query, hits, k),
             tools_dsn=db.role_dsn("chat_reader", "live", cfg),
+            fetcher=live_fetcher(cfg, db.role_dsn("ingest_writer", "live", cfg), embedder),
         )
 
     run_bot(cfg, factory, once=args.once)
