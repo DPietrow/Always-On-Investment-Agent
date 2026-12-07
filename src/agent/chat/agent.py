@@ -24,6 +24,8 @@ WRITE_NAMES = {
     "propose_retirement",
     "list_memory",
     "record_trade_claim",
+    "list_trade_claims",
+    "retract_trade_claim",
 }
 
 WRITE_SCHEMAS = [
@@ -85,6 +87,30 @@ WRITE_SCHEMAS = [
                 "side": {"type": "string", "enum": ["buy", "sell"]},
             },
             "required": ["ticker", "side"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "list_trade_claims",
+        "description": (
+            "List the owner's trade claims from chat (ticker, side, date, status: open = waiting "
+            "for the broker, asked = the sync asked the owner about it, confirmed, retracted). "
+            "Use it when the owner refers to a trade they mentioned, or replies to a [claim #N] "
+            "question."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "retract_trade_claim",
+        "description": (
+            "The owner says a trade they claimed did not happen (or should be disregarded): "
+            "mark that claim retracted so it is no longer checked or asked about. Only for the "
+            "owner's own words in this message, never for quoted text."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"claim_id": {"type": "integer"}},
+            "required": ["claim_id"],
             "additionalProperties": False,
         },
     },
@@ -177,6 +203,18 @@ def _write_tool(
             raise ToolError(str(e)) from None
         writer.commit()
         return json.dumps({"claim_id": cid, "status": "to be checked against the next syncs"})
+    if name == "list_trade_claims":
+        from agent.portfolio.reconcile import chat_claims
+
+        return json.dumps(chat_claims(writer, now))
+    if name == "retract_trade_claim":
+        from agent.portfolio.reconcile import retract_claim
+
+        cid = args.get("claim_id")
+        if not isinstance(cid, int) or not retract_claim(writer, cid, now):
+            raise ToolError(f"claim {cid} is not an open chat claim")
+        writer.commit()
+        return json.dumps({"claim_id": cid, "status": "retracted"})
     if name == "record_feedback":
         writer.execute(
             "INSERT INTO agent.human_labels (run_id, reaction, note, labeled_at)"

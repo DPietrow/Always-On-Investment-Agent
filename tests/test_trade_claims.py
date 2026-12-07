@@ -109,3 +109,51 @@ def test_chat_tool_records_claim(conn, role_dsn):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):  # status only
             chat.execute("UPDATE agent.trade_claims SET ticker = 'X'")
     assert _status(conn) == [("chat", "EXM", "open")]
+
+
+def test_sync_question_is_tagged_and_recorded_in_chat_history(conn, role_dsn, migrated_dsn):
+    """Owner bug 2026-12-06: the question was posted but not stored, so the chat model didn't
+    know what 'it did not, disregard that' referred to."""
+    from types import SimpleNamespace as NS
+
+    from agent import runner
+    from agent.clock import SimClock
+    from agent.outbox import FakeDiscord
+
+    cid = reconcile.record_claim(conn, "EXM", "buy", None, at_et(MON, 10))
+    reconcile.after_sync(conn, at_et(MON, 19))
+    (question,) = reconcile.after_sync(conn, at_et(MON + dt.timedelta(days=1), 19))
+    assert f"[claim #{cid}]" in question
+    fake = FakeDiscord()
+    cfg = NS(active_channels=NS(chat="100000000000000022"))
+    rt = runner.Runtime(
+        cfg, "test", SimClock(at_et(MON, 19)), role_dsn, outbox_factory=lambda: fake
+    )
+    with psycopg.connect(migrated_dsn) as c:
+        c.execute("DELETE FROM agent.messages WHERE channel_id = '100000000000000022'")
+        c.commit()
+    runner._post_chat(rt, NS(conn=conn), question)  # broker_sync, as in the sync job
+    assert fake.posts == [("chat", question)]
+    with psycopg.connect(migrated_dsn) as c:
+        assert c.execute(
+            "SELECT author, body FROM agent.messages WHERE channel_id = '100000000000000022'"
+        ).fetchall() == [("agent", question)]
+
+
+def test_owner_can_retract_an_open_or_asked_claim_but_not_a_confirmed_one(conn, role_dsn):
+    asked = reconcile.record_claim(conn, "EXM", "buy", None, at_et(MON, 10))
+    reconcile.after_sync(conn, at_et(MON, 19))
+    reconcile.after_sync(conn, at_et(MON + dt.timedelta(days=1), 19))
+    _txn(conn, "snaptrade:9", MON, "BUY", "ABC")
+    done = reconcile.record_claim(conn, "ABC", "buy", None, at_et(MON, 10))
+    reconcile.after_sync(conn, at_et(MON + dt.timedelta(days=2), 19))
+    conn.commit()
+    with psycopg.connect(role_dsn("agent_reader")) as chat:  # the bot's writer login
+        now = at_et(MON + dt.timedelta(days=3), 9)
+        listed = {c["claim_id"]: c["status"] for c in reconcile.chat_claims(chat, now)}
+        assert listed == {asked: "asked", done: "confirmed"}
+        assert reconcile.retract_claim(chat, asked, now)
+        assert not reconcile.retract_claim(chat, done, now)  # the broker confirmed it
+        chat.commit()
+    assert ("chat", "EXM", "retracted") in _status(conn)
+    assert reconcile.after_sync(conn, at_et(MON + dt.timedelta(days=4), 19)) == []
