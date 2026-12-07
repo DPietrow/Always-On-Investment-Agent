@@ -138,7 +138,10 @@ def render(
     newsletter_missing: str | None = None,
     simulated: bool = False,
     warning: str | None = None,
+    footer: str | None = None,
 ) -> list[str]:
+    """``footer``: a closing line (where to rate and reply); it ends the last message, which
+    carries the thread."""
     excerpts = {e["cite"]: e for c in packet.body["candidates"] for e in c["excerpts"]}
     order: list[str] = []
 
@@ -187,7 +190,9 @@ def render(
         for i in group:
             lines.append(f"**{i.ticker}**: {i.thesis} {refs(i.cites)}".rstrip())
             if i.signals:
-                lines.append("  Signals: " + "; ".join(s.text for s in i.signals))
+                lines.append(
+                    "  Signals: " + "; ".join(s.text.strip().rstrip(".;") for s in i.signals) + "."
+                )
             if i.concentration_impact:
                 lines.append(f"  Concentration: {i.concentration_impact}")
             lines.append(f"  Main risk: {i.main_risk}")
@@ -202,6 +207,8 @@ def render(
         for n, c in enumerate(order, 1):
             e = excerpts[c]
             lines.append(f"[{n}] {e['header']} ({e['available_at'][:10]})")
+    if footer:
+        lines += ["", footer]
     return split_messages("\n".join(lines))
 
 

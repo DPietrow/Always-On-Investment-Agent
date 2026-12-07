@@ -452,3 +452,10 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Prompts now read "React ✅ to keep it or ❌ to drop it" / "✅ to retire it or ❌ to keep it" / "✅ to approve ... or ❌ to reject". Startup catch-up replays missed ❌ like ✅.
   - Applied 0025 live; memory #3 set to declined (was marked retired earlier).
   - Full suite 838 passed.
+- Owner feedback on the first live daily report (December 7th): it came in 3 messages; unclear where to react, and the portfolio question said "reply in this thread" but sat in message 3 with no thread.
+  - Every part is recorded with the run (👍/👎 counts on any part; before, only part 1).
+  - The thread hangs off the last part, which ends with a footer ("Rate this report with 👍 or 👎 on any part. Questions: reply in the thread on this message.").
+  - The portfolio question is the first message inside the thread ("Reply here"), recorded in the thread's history. If it can't be posted it's logged and asked again next time.
+  - Also from that report: SPAXX (cash sweep) moves no longer become trade questions; same-day repeat fills are grouped ("bought AAPL (date, 2 orders)"); Signals lines lost the stray ".;".
+  - Open: the report said "with the picks first, as you asked" (memory #2) but the renderer's section order is fixed (Macro first). Asked the owner.
+  - Full suite 840 passed.
