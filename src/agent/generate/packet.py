@@ -278,6 +278,35 @@ def portfolio_checks(conn, cfg: AppConfig, results: list[ScreenResult], as_of: d
     return ctx, out
 
 
+def one_per_company(
+    ranked: list[ScreenResult], watchlist: set[str], checks: dict
+) -> list[ScreenResult]:
+    """Share classes of one company (same CIK: GOOG / GOOGL, BRK-A / BRK-B) take a single
+    candidate slot. The class kept: the one already held, else the one on the watchlist, else
+    the best-ranked. Order otherwise unchanged."""
+
+    def held(r: ScreenResult) -> bool:
+        pc = checks.get(r.ticker)
+        return bool(pc is not None and getattr(pc, "add_to_existing", False))
+
+    groups: dict[int, list[tuple[int, ScreenResult]]] = {}
+    for n, r in enumerate(ranked):
+        if r.cik is not None:
+            groups.setdefault(r.cik, []).append((n, r))
+    keep = {
+        cik: max(g, key=lambda nr: (held(nr[1]), nr[1].ticker in watchlist, -nr[0]))[1]
+        for cik, g in groups.items()
+    }
+    out, seen = [], set()
+    for r in ranked:
+        if r.cik is None:
+            out.append(r)
+        elif r.cik not in seen:  # the company keeps its best-ranked class's place
+            seen.add(r.cik)
+            out.append(keep[r.cik])
+    return out
+
+
 def build_packet(
     conn: psycopg.Connection,
     cfg: AppConfig,
@@ -297,7 +326,9 @@ def build_packet(
         pc = checks_by_ticker.get(r.ticker)
         if r.passed and pc is not None and not pc.passed:
             r.passed, r.reasons = False, [*r.reasons, *pc.reasons]
-    passed = [r for r in results if r.passed][:MAX_CANDIDATES]
+    passed = one_per_company(
+        [r for r in results if r.passed], set(cfg.universe.tickers), checks_by_ticker
+    )[:MAX_CANDIDATES]
     candidates = []
     for r in passed:
         excerpts = excerpts_for(conn, embedder, r, as_of, reranker)

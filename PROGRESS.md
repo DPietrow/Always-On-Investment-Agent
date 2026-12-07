@@ -460,3 +460,7 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Open: the report said "with the picks first, as you asked" (memory #2) but the renderer's section order is fixed (Macro first). Asked the owner.
   - Full suite 840 passed.
 - Owner approved: report sections now Picks -> Watch items -> Holdings & watchlist news -> Macro -> Your open questions -> Sources (memory #2, "lead with the picks"); citation numbers follow the reading order; order asserted in test_golden_render_structure. Full suite 840 passed. Pushed build/phase-8 and merged into main.
+- 2026-12-07 owner asked why the Dec 7 report had only 2 picks (AAPL, GOOGL). Live packet: 139 universe -> 114 screened -> 89 passed -> top 8 by score (MAX_CANDIDATES); all 8 pick-eligible; `portfolio.names_this_period` = 2 (cash sizing, policy 1-3 names, $500 min), so 2 picks matched policy. But v5 made every item a pick in an open window, so the other 6 never appeared; GOOG and GOOGL took 2 slots; equal scores were cut alphabetically.
+  - Screen: equal scores now rank lower volatility, then lower beta, then ticker (`rank_key`). ScreenResult carries the CIK.
+  - Packet: `one_per_company` gives share classes (same CIK) one slot before the cap of 8 (held class, else watchlist class, else best-ranked).
+  - Generator v6: picks = `portfolio.names_this_period` when the evidence supports it; strongest remaining candidates follow as watch items (runners-up), up to 5 items; "shorter" means tighter wording, never fewer items. Policy (1-3 names) unchanged.
