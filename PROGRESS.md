@@ -468,3 +468,4 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Migration 0026: agent.watchlist_changes (proposed -> active on ✅ / declined on ❌; one active change per ticker, older superseded), writable only via SECURITY DEFINER propose/confirm/decline functions; core.held_tickers view (names only) for ingest_writer/agent_reader.
   - Chat v8: list_watchlist, propose_watchlist_change (add needs a known security; remove needs a watched ticker); proposal message tagged [watch #N]; ✅/❌ acknowledged; digest counts pending changes.
   - tests/test_watchlist.py (13); permission matrix extended.
+  - Deployed: pushed build/phase-8, merged into main (2d90c16), migration 0026 applied live, bot restarted (watchlist = the 12 config tickers; current holdings are the same 12).
