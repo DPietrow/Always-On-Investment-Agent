@@ -209,6 +209,14 @@ def test_chat_watch_then_check_and_cross(db, reader_dsn):
         from agent.schedule.digest import _needs_owner
 
         assert _needs_owner(c) == []
+        # the chat model's history shows each proposal's state (owner report 2026-12-07)
+        from agent.chat.memory import status_note
+
+        add_text = next(t for _, t in sent.items if "Add MSFT" in t)
+        drop_text = next(t for _, t in sent.items if "Stop watching VOO" in t)
+        assert status_note(c, add_text).endswith(": done)")
+        assert status_note(c, drop_text).endswith(": cancelled by the owner; never applied)")
+        assert status_note(c, "no tags here") is None
 
 
 def test_pending_changes_are_counted_as_waiting(db, reader_dsn):

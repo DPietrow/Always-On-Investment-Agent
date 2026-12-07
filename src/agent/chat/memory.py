@@ -87,6 +87,56 @@ def active_items(conn) -> list[dict]:
     ]
 
 
+def pending_items(conn) -> list[dict]:
+    """Proposals still waiting for the owner's ✅ (or ❌)."""
+    return [
+        {"item_id": i, "kind": k, "content": c}
+        for i, k, c in conn.execute(
+            "SELECT item_id, kind, content FROM agent.memory_items WHERE status = 'proposed'"
+            " ORDER BY item_id"
+        )
+    ]
+
+
+MEMORY_STATUS = {
+    "proposed": "waiting for the owner's ✅",
+    "active": "active",
+    "declined": "declined by the owner; never active",
+    "retired": "retired; no longer active",
+}
+WATCH_STATUS = {
+    "proposed": "waiting for the owner's ✅",
+    "active": "done",
+    "declined": "cancelled by the owner; never applied",
+    "superseded": "applied, later replaced by a newer change",
+}
+
+
+def status_note(conn, text: str) -> str | None:
+    """The current state of every proposal a stored bot message carries ([memory #N],
+    [retire #N], [watch #N]), so the chat model reading its history never takes an old
+    proposal for a live one (owner report 2026-12-07: a declined "Dec 20" follow-up kept being
+    called "your note")."""
+    from agent.watchlist import WATCH_TAG
+
+    notes = []
+    items = {int(x) for tag in (MEMORY_TAG, RETIRE_TAG) for x in tag.findall(text or "")}
+    for n in sorted(items):
+        row = conn.execute(
+            "SELECT status FROM agent.memory_items WHERE item_id = %s", (n,)
+        ).fetchone()
+        if row:
+            notes.append(f"memory #{n}: {MEMORY_STATUS.get(row[0], row[0])}")
+
+    for n in sorted({int(x) for x in WATCH_TAG.findall(text or "")}):
+        row = conn.execute(
+            "SELECT status FROM agent.watchlist_changes WHERE change_id = %s", (n,)
+        ).fetchone()
+        if row:
+            notes.append(f"watch #{n}: {WATCH_STATUS.get(row[0], row[0])}")
+    return f"(status now: {'; '.join(notes)})" if notes else None
+
+
 def extract(client: LLMClient, conn, messages: list[tuple[int, str]]) -> list[Proposal]:
     """messages: (msg_id, owner text). Returns proposals (not yet stored)."""
     if not messages:
