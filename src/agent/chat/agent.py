@@ -20,6 +20,7 @@ import psycopg
 from agent.chat import memory
 from agent.chat.memory import Proposal
 from agent.chat.tools import SCHEMAS, ToolContext, ToolError, call_tool
+from agent.clock import stopwatch
 from agent.llm import LLMClient, Prompt, load_prompt
 
 MAX_TURNS = 8  # a full evaluation: search, fetch, search again, numbers, price, fit
@@ -262,13 +263,18 @@ def respond(
     thread_report: str | None = None,
     prompt: Prompt | None = None,
     fetcher: Fetcher | None = None,
+    progress=None,
 ) -> Reply:
+    """``progress``: a ``chat.progress.Progress`` told about each step's tool calls (it posts
+    the "working on it" message when the answer will be slow)."""
     prompt = prompt or load_prompt("chat")
     messages = build_messages(history, owner_text, thread_report)
     reply = Reply("")
     schemas = SCHEMAS + WRITE_SCHEMAS + ([FETCH_SCHEMA] if fetcher else [])
     for _ in range(MAX_TURNS):
+        step_start = stopwatch()
         resp = client.converse(prompt, messages, schemas)
+        step_s = stopwatch() - step_start
         if resp.stop_reason == "refusal":
             reply.text = "I can't help with that one."
             return reply
@@ -276,6 +282,15 @@ def respond(
             reply.text = _block_text(resp.content).strip()
             return reply
         messages.append({"role": "assistant", "content": resp.content})
+        if progress is not None:
+            progress.before_tools(
+                [
+                    (b.name, dict(b.input))
+                    for b in resp.content
+                    if getattr(b, "type", "") == "tool_use"
+                ],
+                step_s,
+            )
         results = []
         for block in resp.content:
             if getattr(block, "type", "") != "tool_use":

@@ -427,3 +427,12 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Chat prompt v5: an evaluation searches the transcript and MD&A first and fetches them if missing; no "want me to look that up?" for research it could do now. MAX_TURNS 6 -> 8.
 - Verified: ruff clean; full suite 817 passed. Live: fetch_company_documents("GOOGL") in 50 s stored the Q2+Q3 FY2026 call transcripts, the FY2025 10-K and three 2026 10-Qs (Items 1A, 2, 7), all indexed (3-36 chunks each); a repeat call returned from the cooldown with no network. chat_reader search "capex outlook" for GOOGL now returns the CFO's Q3 prepared remarks and the Q3 10-Q MD&A.
 - The first nightly run after this will catch up ~115 names (roic ~350 requests at 30/min ≈ 12 min; EDGAR 10-K/10-Q sections for each). The running bot needs a restart to load the tool and prompt v5.
+- Owner follow-up: a 50 s wait looks like a broken bot. Added (chat.progress):
+  - Discord typing indicator while the bot works.
+  - After the model's first step, the answer time is estimated (time so far + tool time + 2 more steps of the same length). If it's over 15 s, the bot posts one acknowledgement right away with the estimate, naming the download when it's fetching a company's documents.
+  - A 15 s fallback "still working" if the estimate was too low. One update if a download starts after the acknowledgement.
+  - Acknowledgements are posted but not stored in agent.messages, and nothing is posted after the answer.
+  - The fetch estimate comes from data: cooldown 1 s, company already stored 8 s, else the median of past first downloads (live: 49 s, from the GOOGL run).
+  - EDGAR no longer re-downloads filings already in raw.documents. Live: re-fetching AAPL took 1.9 s.
+  - New agent.clock.stopwatch() for durations (the no-direct-time rule stays).
+  - ruff clean; full suite 827 passed.

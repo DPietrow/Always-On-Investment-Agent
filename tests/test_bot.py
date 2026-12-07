@@ -222,3 +222,38 @@ def test_one_proposal_is_one_message_and_check_is_acknowledged(setup):
             )
         ]
     assert "is now active" in bodies[-1]  # in the history the chat model reads
+
+
+def test_slow_answer_acknowledged_first_and_not_stored(setup):
+    reader, _, owner = setup
+    fetch = NS(type="tool_use", id="f1", name="fetch_company_documents", input={"ticker": "GOOGL"})
+    model = Model(
+        NS(stop_reason="tool_use", usage=USAGE, model="claude-sonnet-5-5", content=[fetch]),
+        text("Evaluation."),
+    )
+
+    class Fetcher:
+        def __call__(self, ticker):
+            return {"ticker": ticker, "status": "success", "documents": []}
+
+        def estimate(self, ticker):
+            return 50.0
+
+    sent = Sent()
+    bot = BotCore(
+        OWNER,
+        reader,
+        LLMClient(model, "chat", True, 45.0),
+        SimClock(T),
+        sent,
+        fetcher=Fetcher(),
+    )
+    bot.on_message(msg(3, content="Full evaluation of Google?"))
+    assert len(sent.items) == 2
+    assert "downloading" in sent.items[0][1] and "about a minute" in sent.items[0][1]
+    assert sent.items[1] == (CHAT, "Evaluation.")
+    with psycopg.connect(owner) as c:
+        rows = c.execute(
+            "SELECT author, body FROM agent.messages WHERE channel_id=%s ORDER BY msg_id", (CHAT,)
+        ).fetchall()
+    assert rows == [("owner", "Full evaluation of Google?"), ("agent", "Evaluation.")]

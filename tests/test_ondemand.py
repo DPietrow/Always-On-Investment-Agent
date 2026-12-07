@@ -9,7 +9,12 @@ import pytest
 
 from agent.clock import SimClock, at_et
 from agent.inbox.http import HttpClient
-from agent.inbox.ondemand import fetch_company_documents
+from agent.inbox.ondemand import (
+    FIRST_FETCH_DEFAULT_S,
+    KNOWN_FETCH_S,
+    estimate_seconds,
+    fetch_company_documents,
+)
 from agent.inbox.sources.roic import RoicTranscripts
 
 TRANSCRIPT = """Operator: Welcome to the Example Corp call.
@@ -92,6 +97,8 @@ def test_fetch_ingests_indexes_and_cools_down(setup, role_dsn):
         indexed.extend(doc_ids)
 
     with psycopg.connect(role_dsn("ingest_writer")) as conn:
+        now = clock.now()
+        assert estimate_seconds(conn, "EXM", now) == FIRST_FETCH_DEFAULT_S  # nothing stored
         out = fetch_company_documents(conn, "exm", clock, make_sources, index)
         assert out["status"] == "success" and out["ticker"] == "EXM"
         assert out["new_items"] == 1
@@ -99,6 +106,9 @@ def test_fetch_ingests_indexes_and_cools_down(setup, role_dsn):
         assert any("SEC unreachable" in n for n in out["notes"])  # reported, not fatal
         assert len(indexed) == 1  # only the new document is indexed
 
+        assert estimate_seconds(conn, "EXM", now) == 1.0  # cooldown: no network
+        assert estimate_seconds(conn, "EXM", now + dt.timedelta(days=1)) == KNOWN_FETCH_S
+        conn.rollback()
         n = len(calls)
         again = fetch_company_documents(conn, "EXM", clock, make_sources, index)
         assert again["status"].startswith("already fetched")

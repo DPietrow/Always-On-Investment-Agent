@@ -144,6 +144,7 @@ class EdgarFilings:
         self.expand = end is None if expand is None else expand
         self._ciks: dict[str, int] = {}
         self._with_reports: set[str] = set()
+        self._stored: set[str] = set()
         self.skipped: list[str] = []
 
     def bind(self, conn: psycopg.Connection) -> None:
@@ -156,14 +157,15 @@ class EdgarFilings:
                 "SELECT ticker, cik FROM core.securities WHERE ticker = ANY(%s)", (self.tickers,)
             )
         )
-        self._with_reports = {
-            r[0]
-            for r in conn.execute(
-                "SELECT DISTINCT payload->'filing'->>'ticker' FROM raw.documents"
-                " WHERE source = %s AND payload->>'kind' = 'report'",
-                (self.name,),
-            )
-        }
+        stored = conn.execute(
+            "SELECT external_id, payload->>'kind', payload->'filing'->>'ticker'"
+            " FROM raw.documents WHERE source = %s AND payload->>'kind' IN ('report', 'form4')",
+            (self.name,),
+        ).fetchall()
+        # filings already stored aren't downloaded again (sections and Form 4 XML are the slow,
+        # request-heavy part: an on-demand fetch of a known company takes seconds, not a minute)
+        self._stored = {ext for ext, _, _ in stored}
+        self._with_reports = {t for _, kind, t in stored if kind == "report"}
 
     def fetch(self, since: str | None, clock: Clock) -> Iterator[Payload]:
         end = self.end or clock.today()
@@ -226,6 +228,8 @@ class EdgarFilings:
 
     def _filing_payloads(self, f: dict, when: dt.datetime, end: dt.date) -> Iterator[Payload]:
         ext = f"{f['form']}:{f['accession']}"
+        if ext in self._stored:
+            return
         if f["form"] == "4":
             doc = f["primary_document"].split("/")[-1]
             xml = self.http.get(

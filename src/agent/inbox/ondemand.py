@@ -26,6 +26,8 @@ from agent.inbox.sources import IngestStats, Source, ingest_handler
 from agent.jobs import JobContext, run_job
 
 COOLDOWN = dt.timedelta(hours=12)
+FIRST_FETCH_DEFAULT_S = 60.0  # a first download of a big filer measured ~50 s (GOOGL)
+KNOWN_FETCH_S = 8.0  # stored filings aren't downloaded again: list calls + XBRL facts only
 TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 DOC_TYPES = ("transcript", "10-K", "10-Q")
 MAX_LISTED = 12
@@ -69,6 +71,25 @@ def _unindexed(conn: psycopg.Connection, ticker: str) -> list[int]:
             (ticker,),
         )
     ]
+
+
+def estimate_seconds(conn: psycopg.Connection, ticker: str, now: dt.datetime) -> float:
+    """How long ``fetch_company_documents`` will take, for the chat's "working on it" message:
+    instant inside the cooldown, a few seconds when the company's documents are stored, else
+    the median of past first downloads."""
+    t = (ticker or "").strip().upper()
+    if not TICKER_RE.match(t) or _recently_fetched(conn, t, now):
+        return 1.0
+    if _documents(conn, t):
+        return KNOWN_FETCH_S
+    row = conn.execute(
+        "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM"
+        " finished_at - started_at)) FROM (SELECT started_at, finished_at FROM agent.job_runs"
+        " WHERE job_name LIKE 'fetch-docs:%%' AND status = 'success'"
+        " AND finished_at - started_at > interval '20 seconds'"
+        " ORDER BY job_run_id DESC LIMIT 20) recent"
+    ).fetchone()
+    return float(row[0]) if row and row[0] is not None else FIRST_FETCH_DEFAULT_S
 
 
 def fetch_company_documents(
@@ -131,10 +152,14 @@ def fetch_company_documents(
     return out
 
 
-def live_fetcher(cfg, ingest_dsn: str, embedder) -> Callable[[str], dict]:
-    """The bot's fetcher: real roic.ai / SEC clients and the nightly indexer's settings."""
+class LiveFetcher:
+    """The bot's fetcher: real roic.ai / SEC clients and the nightly indexer's settings.
+    Callable with a ticker; ``estimate(ticker)`` predicts the wait in seconds."""
 
-    def make_sources(ticker: str, today: dt.date) -> list[Source]:
+    def __init__(self, cfg, ingest_dsn: str, embedder) -> None:
+        self.cfg, self.ingest_dsn, self.embedder = cfg, ingest_dsn, embedder
+
+    def _make_sources(self, ticker: str, today: dt.date) -> list[Source]:
         from agent.inbox.http import HttpClient
         from agent.inbox.sources.edgar import (
             CATCH_UP,
@@ -151,16 +176,25 @@ def live_fetcher(cfg, ingest_dsn: str, embedder) -> Callable[[str], dict]:
         )
         edgar = EdgarFilings(
             [ticker],
-            _sec_http(cfg, None),
+            _sec_http(self.cfg, None),
             today - CATCH_UP,
             today,
-            sections=edgartools_sections(cfg.sec.user_agent),
+            sections=edgartools_sections(self.cfg.sec.user_agent),
             forms=REPORT_FORMS,
             expand=False,
         )
         return [roic, edgar]
 
-    def fetch(ticker: str) -> dict:
+    def estimate(self, ticker: str) -> float:
+        from agent.clock import SystemClock
+
+        try:
+            with psycopg.connect(self.ingest_dsn, connect_timeout=5) as conn:
+                return estimate_seconds(conn, ticker, SystemClock().now())
+        except psycopg.Error:
+            return FIRST_FETCH_DEFAULT_S
+
+    def __call__(self, ticker: str) -> dict:
         from agent.clock import SystemClock
         from agent.inbox.index import index_documents
         from agent.inbox.tagging import LLMResolver, SubjectJudge, Universe
@@ -171,10 +205,10 @@ def live_fetcher(cfg, ingest_dsn: str, embedder) -> Callable[[str], dict]:
         def index(conn: psycopg.Connection, doc_ids: Sequence[int]) -> None:
             if not doc_ids:
                 return
-            uni = Universe.from_db(conn, prior=cfg.universe.tickers)
+            uni = Universe.from_db(conn, prior=self.cfg.universe.tickers)
             index_documents(
                 conn,
-                embedder,
+                self.embedder,
                 uni,
                 LLMResolver(AnthropicLLM(), conn, clock),
                 limit=len(doc_ids),
@@ -182,7 +216,9 @@ def live_fetcher(cfg, ingest_dsn: str, embedder) -> Callable[[str], dict]:
                 doc_ids=doc_ids,
             )
 
-        with psycopg.connect(ingest_dsn) as conn:
-            return fetch_company_documents(conn, ticker, clock, make_sources, index)
+        with psycopg.connect(self.ingest_dsn) as conn:
+            return fetch_company_documents(conn, ticker, clock, self._make_sources, index)
 
-    return fetch
+
+def live_fetcher(cfg, ingest_dsn: str, embedder) -> LiveFetcher:
+    return LiveFetcher(cfg, ingest_dsn, embedder)

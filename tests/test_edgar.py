@@ -286,3 +286,16 @@ def test_forms_filter_limits_to_reports(migrated_dsn):
         assert not any(c.endswith("form4.xml") for c in calls)
         assert conn.execute("SELECT count(*) FROM core.events").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM text.documents").fetchone()[0] == 2
+
+        # stored filings aren't downloaded again (an on-demand re-fetch takes seconds)
+        n = len(calls)
+        src2 = EdgarFilings(
+            ["EXM"],
+            http,
+            D(2025, 1, 1),
+            D(2026, 3, 5),
+            sections=lambda *a: pytest.fail("sections re-downloaded"),
+            forms=REPORT_FORMS,
+        )
+        assert ingest(src2, JobContext(conn, clock, "live")).status == "success"
+        assert all("submissions" in c or "companyfacts" in c for c in calls[n:])
