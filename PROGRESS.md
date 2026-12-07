@@ -459,3 +459,4 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Also from that report: SPAXX (cash sweep) moves no longer become trade questions; same-day repeat fills are grouped ("bought AAPL (date, 2 orders)"); Signals lines lost the stray ".;".
   - Open: the report said "with the picks first, as you asked" (memory #2) but the renderer's section order is fixed (Macro first). Asked the owner.
   - Full suite 840 passed.
+- Owner approved: report sections now Picks -> Watch items -> Holdings & watchlist news -> Macro -> Your open questions -> Sources (memory #2, "lead with the picks"); citation numbers follow the reading order; order asserted in test_golden_render_structure. Full suite 840 passed. Pushed build/phase-8 and merged into main.

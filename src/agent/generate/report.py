@@ -175,12 +175,8 @@ def render(
             "📝 Your rules I can't enforce automatically (kept as notes): "
             + "; ".join(u["content"] for u in unenforced)
         )
-    lines += ["", "**Macro**"] + [f"• {b.text} {refs(b.cites)}".rstrip() for b in report.macro]
-    if report.holdings_news:
-        lines += ["", "**Holdings & watchlist news**"]
-        lines += [
-            f"• **{n.ticker}**: {n.text} {refs(n.cites)}".rstrip() for n in report.holdings_news
-        ]
+    # Picks and watch items lead (owner preference 2026-12-06, "lead with the picks"); holdings
+    # news, then macro, follow as context. Citation numbers follow this reading order.
     picks = [i for i in report.items if i.kind == "pick"]
     watch = [i for i in report.items if i.kind == "watch"]
     for title, group in (("Picks", picks), ("Watch items", watch)):
@@ -197,6 +193,12 @@ def render(
                 lines.append(f"  Concentration: {i.concentration_impact}")
             lines.append(f"  Main risk: {i.main_risk}")
             lines.append(f"  Confidence: {i.confidence}")
+    if report.holdings_news:
+        lines += ["", "**Holdings & watchlist news**"]
+        lines += [
+            f"• **{n.ticker}**: {n.text} {refs(n.cites)}".rstrip() for n in report.holdings_news
+        ]
+    lines += ["", "**Macro**"] + [f"• {b.text} {refs(b.cites)}".rstrip() for b in report.macro]
     if report.open_questions:
         lines += ["", "**Your open questions**"]
         lines += [
