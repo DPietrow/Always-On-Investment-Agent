@@ -43,6 +43,8 @@ class ToolContext:
     as_of: dt.datetime
     embedder: object | None = None
     reranker: object | None = None  # (query, hits, k) -> hits; None: hybrid order
+    # live quotes (agent.chat.quote.LiveQuotes): chat only, never stored; None: unavailable
+    quote: Callable[[str], dict] | None = None
 
 
 def _readonly(ctx: ToolContext):
@@ -201,6 +203,23 @@ def latest_price(ctx: ToolContext, ticker: str) -> list[dict]:
     )
 
 
+def live_quote(ctx: ToolContext, ticker: str) -> dict:
+    """Real-time quote, for conversation only: nothing is stored, and reports and screening
+    never see it (they use closing prices)."""
+    from agent.chat.quote import QuoteError
+    from agent.config import TICKER
+
+    t = str(ticker or "").strip().upper().lstrip("$")
+    if not re.match(TICKER, t):
+        raise ToolError(f"{ticker!r} is not a ticker")
+    if ctx.quote is None:
+        raise ToolError("live quotes are not available here; use latest_price")
+    try:
+        return ctx.quote(t)
+    except QuoteError as e:
+        raise ToolError(f"{e}; use latest_price for the last close") from None
+
+
 TOOLS: dict[str, Callable] = {
     "query_sql": query_sql,
     "search_text": search_text,
@@ -209,6 +228,7 @@ TOOLS: dict[str, Callable] = {
     "pick_performance": pick_performance,
     "positions": positions,
     "latest_price": latest_price,
+    "live_quote": live_quote,
 }
 
 SCHEMAS = [
@@ -280,7 +300,20 @@ SCHEMAS = [
     {
         "name": "latest_price",
         "description": "The most recent daily closing prices for a ticker (last 5 trading "
-        "days, end-of-day data: no intraday quotes). Use for 'what is X trading at'.",
+        "days, end-of-day data: no intraday quotes). Use for recent closes and price history, "
+        "or when live_quote fails.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"ticker": {"type": "string"}},
+            "required": ["ticker"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "live_quote",
+        "description": "Real-time price of a US-listed ticker right now: price, change vs the "
+        "previous close, day range, quote time (ET), minutes old and whether the market is "
+        "open. Use for 'where is X trading', 'how is X doing today'. For conversation only.",
         "input_schema": {
             "type": "object",
             "properties": {"ticker": {"type": "string"}},

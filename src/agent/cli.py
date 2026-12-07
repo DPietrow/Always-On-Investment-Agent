@@ -853,6 +853,17 @@ def _cmd_bot(args: argparse.Namespace) -> int:
         rt.extra["embedder"] = embedder  # one Ollama client for the bot
         return OnDemandBuyCandidates(rt)
 
+    def _live_quotes():
+        """Real-time quotes for chat answers only (never stored, never in reports). Without
+        the Finnhub key the bot still starts; the tool then says quotes aren't available."""
+        from agent.chat.quote import LiveQuotes
+        from agent.secrets import get_secret
+
+        try:
+            return LiveQuotes(get_secret("finnhub"))
+        except Exception:  # a missing key must not stop the bot
+            return None
+
     def factory(send):
         from agent.inbox.ondemand import live_fetcher
         from agent.notify import send_email
@@ -872,6 +883,7 @@ def _cmd_bot(args: argparse.Namespace) -> int:
             fetcher=live_fetcher(cfg, db.role_dsn("ingest_writer", "live", cfg), embedder),
             buyer=_on_demand_buyer(embedder),
             watchlist_seed=list(cfg.universe.watchlist),
+            quote=_live_quotes(),
         )
 
     run_bot(cfg, factory, once=args.once)
