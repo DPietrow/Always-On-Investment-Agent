@@ -130,6 +130,11 @@ def retire(conn, item_id: int, at: dt.datetime) -> bool:
     return bool(conn.execute("SELECT agent.retire_memory(%s, %s)", (item_id, at)).fetchone()[0])
 
 
+def decline(conn, item_id: int, at: dt.datetime) -> bool:
+    """The owner's ❌ on a proposal: it is never kept and no longer counts as waiting."""
+    return bool(conn.execute("SELECT agent.decline_memory(%s, %s)", (item_id, at)).fetchone()[0])
+
+
 def proposal_message(item_id: int, p: Proposal) -> str:
     verb = {
         "constraint": "apply this as a rule",
@@ -139,7 +144,7 @@ def proposal_message(item_id: int, p: Proposal) -> str:
     }[p.kind]
     extra = " (replaces an earlier item)" if p.supersedes else ""
     return (
-        f'Got it: I\'ll {verb}: "{p.content}"{extra}. React ✅ to make it permanent. '
+        f'Got it: I\'ll {verb}: "{p.content}"{extra}. React ✅ to keep it or ❌ to drop it. '
         f"[memory #{item_id}]"
     )
 
@@ -160,7 +165,8 @@ def retire_from_message(text: str) -> int | None:
 
 def retire_message(item_id: int, content: str) -> str:
     return (
-        f'Retire this rule: "{content}"? It stays in the history. React ✅ to confirm. '
+        f'Retire this rule: "{content}"? It stays in the history. '
+        "React ✅ to retire it or ❌ to keep it. "
         f"[retire #{item_id}]"
     )
 

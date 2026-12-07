@@ -136,7 +136,7 @@ def _needs_owner(conn) -> list[str]:
     ).fetchone()[0]
     out = []
     if mem:
-        out.append(f"- {mem} memory proposal(s) waiting for ✅")
+        out.append(f"- {mem} memory proposal(s) waiting for ✅ or ❌")
     if props:
         out.append(f"- {props} change proposal(s) in #proposals")
     return out

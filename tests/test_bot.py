@@ -257,3 +257,50 @@ def test_slow_answer_acknowledged_first_and_not_stored(setup):
             "SELECT author, body FROM agent.messages WHERE channel_id=%s ORDER BY msg_id", (CHAT,)
         ).fetchall()
     assert rows == [("owner", "Full evaluation of Google?"), ("agent", "Evaluation.")]
+
+
+def test_owner_cross_drops_a_proposal_with_acknowledgement(setup):
+    """Owner request 2026-12-07: ❌ declines; it's acknowledged and no longer waiting."""
+    reader, _, owner = setup
+    sent = Sent()
+    bot = core(reader, Model(propose(), text("Noted.")), sent)
+    bot.on_message(msg(40, content="Exclude defense stocks"))
+    proposal_msg_id = str(sent.n)
+    assert "❌ to drop it" in sent.items[-1][1]
+    assert bot.on_reaction(Reaction(proposal_msg_id, "❌", STRANGER)) is None
+    assert bot.on_reaction(Reaction(proposal_msg_id, "❌", OWNER)) == "declined"
+    assert sent.items[-1][1].startswith("❌ Dropped: constraint #")
+    assert bot.on_reaction(Reaction(proposal_msg_id, "❌", OWNER), replay=True) is None
+    assert bot.on_reaction(Reaction(proposal_msg_id, "✅", OWNER)) is None  # can't revive it
+    with psycopg.connect(owner) as c:
+        assert c.execute("SELECT status FROM agent.memory_items").fetchone()[0] == "declined"
+        from agent.schedule.digest import _needs_owner
+
+        assert _needs_owner(c) == []  # not counted as waiting
+
+
+def test_owner_cross_keeps_a_rule_up_for_retirement(setup):
+    reader, _, owner = setup
+    sent = Sent()
+    bot = core(reader, Model(propose(), text("Noted.")), sent)
+    bot.on_message(msg(50, content="Exclude defense stocks"))
+    bot.on_reaction(Reaction(str(sent.n), "✅", OWNER))
+    with psycopg.connect(owner) as c:
+        item = c.execute("SELECT item_id FROM agent.memory_items").fetchone()[0]
+    retire_turn = NS(
+        stop_reason="tool_use",
+        usage=USAGE,
+        model="claude-sonnet-5-5",
+        content=[NS(type="tool_use", id="t2", name="propose_retirement", input={"item_id": item})],
+    )
+    bot.llm.backend.turns += [retire_turn, text("Asked you to confirm.")]
+    bot.on_message(msg(51, content="Drop my defense rule"))
+    retire_msg = str(sent.n)
+    assert "❌ to keep it" in sent.items[-1][1]
+    n = len(sent.items)
+    assert bot.on_reaction(Reaction(retire_msg, "❌", OWNER), replay=True) is None  # silent
+    assert len(sent.items) == n
+    assert bot.on_reaction(Reaction(retire_msg, "❌", OWNER)) == "kept"
+    assert sent.items[-1][1].startswith(f"❌ Kept: constraint #{item} stays active")
+    with psycopg.connect(owner) as c:
+        assert c.execute("SELECT status FROM agent.memory_items").fetchone()[0] == "active"

@@ -28,6 +28,7 @@ from agent.outbox import sanitize
 from agent.schedule import checks
 
 CONFIRM = "✅"
+DECLINE = "❌"
 THUMBS = {"👍": "up", "👎": "down"}
 REACTION_CATCHUP = 50  # recent bot messages per channel checked for missed ✅ on startup
 
@@ -221,8 +222,8 @@ class BotCore:
             self._store(conn, sent, channel_id, thread_id, run_id, "agent", body, self.clock.now())
 
     def _ack(self, conn, message_id: str, item_id: int, what: str) -> None:
-        """Say in the same channel/thread that the owner's ✅ took effect (the chat model reads
-        the history, and without this it kept calling confirmed items pending)."""
+        """Say in the same channel/thread that the owner's ✅ or ❌ took effect (the chat model
+        reads the history, and without this it kept calling confirmed items pending)."""
         where = conn.execute(
             "SELECT channel_id, thread_id FROM agent.messages WHERE discord_id = %s", (message_id,)
         ).fetchone()
@@ -232,12 +233,23 @@ class BotCore:
         if not where or not row:
             return
         kind, content = row
-        text = (
-            f'✅ Done: {kind.replace("_", " ")} #{item_id} is now active: "{content}"'
-            if what == "confirmed"
-            else f'✅ Retired {kind.replace("_", " ")} #{item_id}: "{content}" (kept in history)'
-        )
+        label = kind.replace("_", " ")
+        text = {
+            "confirmed": f'✅ Done: {label} #{item_id} is now active: "{content}"',
+            "retired": f'✅ Retired {label} #{item_id}: "{content}" (kept in history)',
+            "declined": f'❌ Dropped: {label} #{item_id} won\'t be kept: "{content}"',
+            "kept": f'❌ Kept: {label} #{item_id} stays active: "{content}"',
+        }[what]
         self._say(conn, where[1] or where[0], where[0], where[1], None, text)
+
+    def _reply_to(self, conn, message_id: str, text: str) -> None:
+        """Post in the channel/thread of the reacted message."""
+        row = conn.execute(
+            "SELECT channel_id, thread_id FROM agent.messages WHERE discord_id = %s",
+            (message_id,),
+        ).fetchone()
+        if row:
+            self._say(conn, row[1] or row[0], row[0], row[1], None, text)
 
     def _proposal_text(self, pid: int) -> str:
         """The proposal's #proposals post (diagnosis and replay), for the PR description."""
@@ -288,6 +300,19 @@ class BotCore:
                 if not (replay and unchanged):
                     self._say(conn, row[1] or row[0], row[0], row[1], None, reply)
                 result = "approved" if reply.startswith("✅") else "not approved"
+            elif r.emoji == DECLINE and proposal is not None:
+                reply = gate.reject(conn, proposal, self.clock.now())
+                if reply:
+                    self._reply_to(conn, r.message_id, reply)
+                    result = "rejected"
+            elif r.emoji == DECLINE and retire_id is not None:
+                if not replay:  # nothing is stored for a kept rule: a replay would repeat it
+                    self._ack(conn, r.message_id, retire_id, "kept")
+                    result = "kept"
+            elif r.emoji == DECLINE and item is not None:
+                if memory.decline(conn, item, self.clock.now()):
+                    self._ack(conn, r.message_id, item, "declined")
+                    result = "declined"
             elif r.emoji == CONFIRM and retire_id is not None:
                 result = "retired" if memory.retire(conn, retire_id, self.clock.now()) else None
                 if result:
@@ -430,8 +455,9 @@ def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) 
                     missed.append(inc)
         n = await asyncio.to_thread(core.catch_up, missed)
         print(f"catch-up: handled {n} missed owner message(s)")
-        # ✅ given while the bot was offline: replay them (confirm / retire / approve are
-        # one-time and refuse a second time; 👍/👎 are not replayed, they would duplicate labels)
+        # ✅/❌ given while the bot was offline: replay them (confirm / retire / approve /
+        # decline / reject are one-time and refuse a second time; 👍/👎 are not replayed, they
+        # would duplicate labels)
         done = []
         for cid in watched:
             ch = client.get_channel(int(cid))
@@ -441,18 +467,19 @@ def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) 
                 if msg.author.id != client.user.id:
                     continue
                 for react in msg.reactions:
-                    if str(react.emoji) != CONFIRM:
+                    emoji = str(react.emoji)
+                    if emoji not in (CONFIRM, DECLINE):
                         continue
                     async for user in react.users():
                         if str(user.id) == core.owner_id:
                             res = await asyncio.to_thread(
                                 core.on_reaction,
-                                Reaction(str(msg.id), CONFIRM, str(user.id)),
+                                Reaction(str(msg.id), emoji, str(user.id)),
                                 True,
                             )
                             if res:
                                 done.append(res)
-        print(f"catch-up: handled {len(done)} missed ✅ reaction(s) {done}")
+        print(f"catch-up: handled {len(done)} missed ✅/❌ reaction(s) {done}")
         if once:
             await client.close()
 

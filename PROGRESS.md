@@ -445,3 +445,10 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Outbox post_report takes a channel; run_report takes job_name/channel.
   - Full suite 834 passed. Not run live: it would post to the real #chat and spend Opus; the owner can try it.
 - Owner feedback (chat): (1) a memory proposal was acknowledged twice: the model announced it, then the bot appended the proposal line. Chat prompt v7: the proposal and its ✅ line are added automatically; the model doesn't announce them. (2) "around 2026-12-20:" wasn't written out: the date rule skipped anything followed by ':'; now only ':<digit>' (a time) is skipped. (3) the bot couldn't see its on-demand run count (chat_reader can't read job_runs): run_buy_candidates check_only returns used/left without running (no permission change). Full suite 835 passed.
+- Owner declined memory #3 (the Dec 20 buy-candidates follow-up; the Dec 15 report covers it): marked retired (was proposed, never active) so the welcome-back digest stops counting it.
+- Owner request: ❌ declines what ✅ approves, with a red-X acknowledgement, and declined items no longer count as waiting.
+  - Migration 0025: memory status 'declined'; agent.decline_memory and agent.reject_proposal (SECURITY DEFINER, EXECUTE for agent_reader only).
+  - ❌ on a memory proposal -> declined ("❌ Dropped: ..."). On a retire request -> "❌ Kept: ..." (nothing stored, so startup replay stays silent). On a #proposals post -> rejected ("❌ Proposal #N rejected ...").
+  - Prompts now read "React ✅ to keep it or ❌ to drop it" / "✅ to retire it or ❌ to keep it" / "✅ to approve ... or ❌ to reject". Startup catch-up replays missed ❌ like ✅.
+  - Applied 0025 live; memory #3 set to declined (was marked retired earlier).
+  - Full suite 838 passed.
