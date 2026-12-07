@@ -29,6 +29,7 @@ WRITE_NAMES = {
     "record_feedback",
     "propose_retirement",
     "list_memory",
+    "withdraw_memory_proposal",
     "record_trade_claim",
     "list_trade_claims",
     "retract_trade_claim",
@@ -78,8 +79,21 @@ WRITE_SCHEMAS = [
     },
     {
         "name": "list_memory",
-        "description": "List the owner's active memory items with their ids.",
+        "description": "The owner's memory items with their ids: `active` ones and `pending` "
+        "proposals still waiting for ✅. Declined or retired items are in neither list.",
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "withdraw_memory_proposal",
+        "description": "Drop a memory proposal that is still waiting for ✅, when the owner "
+        "says in this message to drop, disregard or cancel it (same effect as their ❌). For an "
+        "active item use propose_retirement instead.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"item_id": {"type": "integer"}},
+            "required": ["item_id"],
+            "additionalProperties": False,
+        },
     },
     {
         "name": "record_trade_claim",
@@ -266,7 +280,19 @@ def _write_tool(
         reply.proposals.append((item_id, p))
         return json.dumps({"proposed_item_id": item_id, "status": "proposed (awaiting ✅)"})
     if name == "list_memory":
-        return json.dumps(memory.active_items(writer))
+        return json.dumps(
+            {"active": memory.active_items(writer), "pending": memory.pending_items(writer)}
+        )
+    if name == "withdraw_memory_proposal":
+        item = args.get("item_id")
+        if not isinstance(item, int) or not memory.decline(writer, item, now):
+            row = writer.execute(
+                "SELECT status FROM agent.memory_items WHERE item_id = %s", (item,)
+            ).fetchone()
+            state = memory.MEMORY_STATUS.get(row[0], row[0]) if row else "not found"
+            raise ToolError(f"memory #{item} is not waiting for ✅ ({state})")
+        writer.commit()
+        return json.dumps({"item_id": item, "status": "withdrawn (declined; never active)"})
     if name == "propose_retirement":
         active = {a["item_id"]: a["content"] for a in memory.active_items(writer)}
         item = args.get("item_id")

@@ -304,3 +304,67 @@ def test_owner_cross_keeps_a_rule_up_for_retirement(setup):
     assert sent.items[-1][1].startswith(f"❌ Kept: constraint #{item} stays active")
     with psycopg.connect(owner) as c:
         assert c.execute("SELECT status FROM agent.memory_items").fetchone()[0] == "active"
+
+
+def tool(name, **args):
+    return NS(
+        stop_reason="tool_use",
+        usage=USAGE,
+        model="claude-sonnet-5-5",
+        content=[NS(type="tool_use", id=f"t-{name}", name=name, input=args)],
+    )
+
+
+def _item(owner_dsn):
+    with psycopg.connect(owner_dsn) as c:
+        return c.execute("SELECT item_id, status FROM agent.memory_items").fetchone()
+
+
+def test_old_proposals_carry_their_current_state_in_the_history(setup):
+    """Owner report 2026-12-07: a follow-up note declined with ❌ before ❌ was acknowledged in
+    the chat kept being cited as "your note". The model now sees each proposal's state."""
+    reader, _, owner = setup
+    sent = Sent()
+    core(reader, Model(propose(), text("Noted.")), sent).on_message(msg(50, content="No defense"))
+    item, _ = _item(owner)
+    with psycopg.connect(reader) as r:  # declined with no acknowledgement in the chat
+        from agent.chat import memory
+
+        assert memory.decline(r, item, T)
+        r.commit()
+    model = Model(text("ok"))
+    core(reader, model, sent).on_message(msg(51, content="what notes do I have?"))
+    seen = str(model.last)
+    assert f"[memory #{item}]" in seen
+    assert f"(status now: memory #{item}: declined by the owner; never active)" in seen
+
+
+def test_owner_can_withdraw_a_pending_proposal_from_chat(setup):
+    reader, _, owner = setup
+    sent = Sent()
+    core(reader, Model(propose(), text("Noted.")), sent).on_message(msg(60, content="No defense"))
+    item, status = _item(owner)
+    assert status == "proposed"
+    results = []
+
+    class Recorder(Model):
+        def converse(self, prompt, messages, tools, max_tokens=4000):
+            if messages[-1]["role"] == "user" and isinstance(messages[-1]["content"], list):
+                results.append(messages[-1]["content"][0]["content"])
+            return super().converse(prompt, messages, tools, max_tokens)
+
+    model = Recorder(
+        tool("list_memory"),
+        tool("withdraw_memory_proposal", item_id=item),
+        tool("withdraw_memory_proposal", item_id=item),
+        text("Dropped it."),
+    )
+    core(reader, model, sent).on_message(msg(61, content="Disregard that note."))
+    assert f'"pending": [{{"item_id": {item}' in results[0] and '"active": []' in results[0]
+    assert "withdrawn (declined; never active)" in results[1]
+    assert "is not waiting for ✅ (declined by the owner; never active)" in results[2]
+    assert _item(owner)[1] == "declined"
+    with psycopg.connect(owner) as c:
+        from agent.schedule.digest import _needs_owner
+
+        assert _needs_owner(c) == []  # no longer counted as waiting

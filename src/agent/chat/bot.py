@@ -156,8 +156,10 @@ class BotCore:
                 )
                 conn.commit()
                 return Reply("away noted")
+            # the bot's own messages carry each proposal's current state, so an old proposal
+            # (declined, done, waiting) is never read as live (owner report 2026-12-07)
             history = [
-                (a, b)
+                (a, _with_status(conn, a, b))
                 for a, b in conn.execute(
                     "SELECT author, body FROM agent.messages"
                     " WHERE coalesce(thread_id, channel_id) = %s"
@@ -379,6 +381,13 @@ def _tag(text: str) -> str:
         or watchlist.WATCH_TAG.search(text)
     )
     return m[0] if m else ""
+
+
+def _with_status(conn, author: str, body: str) -> str:
+    if author != "agent":
+        return body
+    note = memory.status_note(conn, body)
+    return f"{body}\n{note}" if note else body
 
 
 def _log_error(where: str, e: BaseException) -> None:
