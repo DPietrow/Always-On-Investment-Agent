@@ -200,7 +200,19 @@ def _sync_portfolio(rt: Runtime, ctx: JobContext) -> None:
     from agent.portfolio.reconcile import after_sync
 
     for question in after_sync(ctx.conn, rt.clock.now()):
-        rt.outbox().post("chat", question)
+        _post_chat(rt, ctx, question)
+
+
+def _post_chat(rt: Runtime, ctx: JobContext, text: str) -> None:
+    """Post to #chat AND record it in agent.messages: the chat model reads its history from
+    there, so an unrecorded question looked like no question at all when the owner replied."""
+    discord_id = rt.outbox().post("chat", text)
+    ctx.conn.execute(
+        "INSERT INTO agent.messages (discord_id, channel_id, author, body, sent_at)"
+        " VALUES (%s, %s, 'agent', %s, %s)",
+        (str(discord_id), rt.cfg.active_channels.chat, text, rt.clock.now()),
+    )
+    ctx.conn.commit()
 
 
 def _cash_check(rt: Runtime, ctx: JobContext) -> None:

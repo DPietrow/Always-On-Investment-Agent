@@ -32,6 +32,31 @@ def record_claim(
     ).fetchone()[0]
 
 
+def chat_claims(conn: psycopg.Connection, now: dt.datetime, days: int = 60) -> list[dict]:
+    """The owner's trade claims from chat (recent or still unresolved), for the chat model."""
+    return [
+        {"claim_id": c, "ticker": t, "side": s, "claimed_at": a.isoformat(), "status": st}
+        for c, t, s, a, st in conn.execute(
+            "SELECT claim_id, ticker, side, claimed_at, status FROM agent.trade_claims"
+            " WHERE source = 'chat' AND (status IN ('open', 'asked') OR claimed_at >= %s)"
+            " ORDER BY claim_id DESC LIMIT 20",
+            (now - dt.timedelta(days=days),),
+        )
+    ]
+
+
+def retract_claim(conn: psycopg.Connection, claim_id: int, now: dt.datetime) -> bool:
+    """The owner says a claimed trade didn't happen. Only unresolved chat claims can be
+    retracted; a claim the broker confirmed stays confirmed."""
+    row = conn.execute(
+        "UPDATE agent.trade_claims SET status = 'retracted', resolved_at = %s"
+        " WHERE claim_id = %s AND source = 'chat' AND status IN ('open', 'asked')"
+        " RETURNING claim_id",
+        (now, claim_id),
+    ).fetchone()
+    return row is not None
+
+
 def _match(conn, ticker: str, side: str, since: dt.date) -> str | None:
     row = conn.execute(
         """SELECT b.txn_id FROM core.broker_txns b
@@ -70,7 +95,8 @@ def after_sync(conn: psycopg.Connection, now: dt.datetime) -> list[str]:
             questions.append(
                 f"You mentioned that you {'bought' if side == 'buy' else 'sold'} {ticker} on "
                 f"{claimed_at:%Y-%m-%d}, but the last {seen} broker syncs don't show it. Did the "
-                "order go through (or was it in another account, which I don't sync)?"
+                "order go through (or was it in another account, which I don't sync)? "
+                f"[claim #{cid}]"
             )
     for txn_id, ticker, action in conn.execute(
         """SELECT b.txn_id, b.ticker, b.action FROM core.broker_txns b

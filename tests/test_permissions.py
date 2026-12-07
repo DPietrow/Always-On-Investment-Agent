@@ -81,6 +81,7 @@ EXPECTED: dict[str, dict[str, set[str]]] = {
         "core.broker_txns": RIU,
         "agent.trade_claims": RIU,
         "agent.contribution_periods": RIU,
+        "agent.messages": {"INSERT"},  # records its #chat questions (migration 0024)
         **JOB_LOG,
     },
     "agent_reader": {
