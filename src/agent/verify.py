@@ -7,6 +7,7 @@ cannot be automated on this machine are reported as MANUAL with the reason, neve
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -432,6 +433,35 @@ def _reconcile_same_day() -> CheckResult:
     return CheckResult(name, "PASS" if code == 0 else "FAIL", tail)
 
 
+def _environment_live() -> CheckResult:
+    """P8.1 (owner step H18): config switched to the real channels."""
+    from agent.config import load_config
+
+    name = "switch to the real channels: environment live (P8.1)"
+    env = load_config().environment
+    if env == "live":
+        return CheckResult(name, "PASS", "environment: live")
+    return CheckResult(name, "MANUAL", f"environment: {env} (owner step H18, S4)")
+
+
+def _repo_public() -> CheckResult:
+    """P8.3 (owner step H18): the origin repository answers an unauthenticated API request."""
+    import httpx
+
+    name = "repository is public (P8.3)"
+    code, url = _run(["git", "remote", "get-url", "origin"], timeout=30)
+    m = re.search(r"github\.com[:/]([^/]+)/([^/.\s]+)", url)
+    if code != 0 or not m:
+        return CheckResult(name, "MANUAL", "no GitHub origin remote")
+    try:
+        r = httpx.get(f"https://api.github.com/repos/{m[1]}/{m[2]}", timeout=20)
+    except httpx.HTTPError as e:
+        return CheckResult(name, "MANUAL", f"GitHub unreachable: {type(e).__name__}")
+    if r.status_code == 200 and r.json().get("visibility") == "public":
+        return CheckResult(name, "PASS", "public (unauthenticated API request)")
+    return CheckResult(name, "MANUAL", f"not visible signed out (HTTP {r.status_code}; owner step)")
+
+
 def _multi(fn: Callable[[], list[CheckResult]]) -> Callable[[], list[CheckResult]]:
     fn.multi = True  # type: ignore[attr-defined]
     return fn
@@ -446,8 +476,8 @@ PHASE_CHECKS: dict[int, list[Callable[[], CheckResult]]] = {
             "no real data in tracked files (pre-publication scan)", _uv("agent", "golive", "scan")
         ),
         _cmd_check("Layer 1 passes on >= 95% of live runs", _uv("agent", "golive", "status")),
-        _manual("switch to the real channels: environment live (P8.1)", "owner step (H18, S4)"),
-        _manual("make the repository public (P8.2)", "owner step (H18, S4)"),
+        _environment_live,
+        _repo_public,
         _manual(
             "exit: 30 LLM + 30 rules-only picks at their 3-month checkpoint, then the kill "
             "criterion (agent golive status)",

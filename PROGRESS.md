@@ -406,3 +406,14 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 ## 2026-12-06 — P8.3 done, P8.4 in review
 - P8.3: owner made the repo public. Checked signed out: repo page and raw README return 200; API visibility "public". CI green on main 01a66ab.
 - P8.4: website repo branch `argus` (4a73ad6, not pushed): Athena replaced by Argus in the section, App, scene map and both constellation files; links to the public repo. `npm run build` OK; `npm run lint` has one error that predates this change (unused `horizon` import in sceneMap.js). Local preview on http://localhost:4173 for the owner; push to the site's main (Vercel deploy) only after owner approval.
+- 2026-12-06 19:14 ET `agent verify phase 8`:
+  - PASS ruff check
+  - PASS full test suite (incl. local)
+  - PASS gitleaks full history
+  - PASS no real data in tracked files (pre-publication scan)
+  - PASS Layer 1 passes on >= 95% of live runs
+  - MANUAL switch to the real channels: environment live (P8.1): owner step (H18, S4)
+  - MANUAL make the repository public (P8.2): owner step (H18, S4)
+  - MANUAL exit: 30 LLM + 30 rules-only picks at their 3-month checkpoint, then the kill criterion (agent golive status): paper trading: sample size, not time
+- P8.4 done: Argus live on davidpietrow.com (website main 98025e5, Vercel deploy confirmed ~20 s after push; live bundle has the Argus section and repo link, no Athena). Pre-existing lint error fixed (unused horizon import).
+- Phase 8 exit checks now test the real state: environment live (P8.1) and repo public via an unauthenticated GitHub API request (P8.3); both PASS.
