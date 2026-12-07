@@ -40,6 +40,10 @@ EXPECTED = {
     # view (0023): weights only, no quantities or dollar amounts
     "core.portfolio_weights": "as_of available_at account_alias ticker weight "
     "avg_cost_per_share unrealized_return",
+    # 0026: the owner's watchlist changes, and a names-only view of current holdings
+    "agent.watchlist_changes": "change_id ticker action status source_msg_id proposed_at "
+    "decided_at",
+    "core.held_tickers": "account_alias as_of ticker available_at",
     "text.documents": "doc_id raw_id source doc_type published_at available_at known_at title "
     "trust_tier cluster_id",
     "text.doc_tickers": "doc_id ticker relevance",

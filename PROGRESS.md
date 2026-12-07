@@ -464,3 +464,7 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Screen: equal scores now rank lower volatility, then lower beta, then ticker (`rank_key`). ScreenResult carries the CIK.
   - Packet: `one_per_company` gives share classes (same CIK) one slot before the cap of 8 (held class, else watchlist class, else best-ranked).
   - Generator v6: picks = `portfolio.names_this_period` when the evidence supports it; strongest remaining candidates follow as watch items (runners-up), up to 5 items; "shorter" means tighter wording, never fewer items. Policy (1-3 names) unchanged.
+- 2026-12-07 owner request: watchlist sync + chat commands. Effective watchlist = config seed + tickers in the latest broker snapshot (cash/money market excluded) + owner adds - owner removals; resolved when each ingest_writer/agent_reader job starts (runner.dispatch, on-demand buy run, on-demand fetch). Backfills/replays keep the config list.
+  - Migration 0026: agent.watchlist_changes (proposed -> active on ✅ / declined on ❌; one active change per ticker, older superseded), writable only via SECURITY DEFINER propose/confirm/decline functions; core.held_tickers view (names only) for ingest_writer/agent_reader.
+  - Chat v8: list_watchlist, propose_watchlist_change (add needs a known security; remove needs a watched ticker); proposal message tagged [watch #N]; ✅/❌ acknowledged; digest counts pending changes.
+  - tests/test_watchlist.py (13); permission matrix extended.

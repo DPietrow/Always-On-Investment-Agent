@@ -205,7 +205,9 @@ class LiveFetcher:
         def index(conn: psycopg.Connection, doc_ids: Sequence[int]) -> None:
             if not doc_ids:
                 return
-            uni = Universe.from_db(conn, prior=self.cfg.universe.tickers)
+            from agent.watchlist import with_watchlist
+
+            uni = Universe.from_db(conn, prior=with_watchlist(self.cfg, conn).universe.tickers)
             index_documents(
                 conn,
                 self.embedder,

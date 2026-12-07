@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import psycopg
 
@@ -39,6 +39,8 @@ LOG_ROLE = {  # connection role for each job's run_job log (and its main work)
     "calibrate-monthly": "evaluator",
     "cost-report": "evaluator",
 }
+# roles whose jobs use the watchlist: it is resolved (config + holdings + owner changes) at start
+WATCHLIST_ROLES = {"ingest_writer", "agent_reader"}
 
 
 @dataclass
@@ -307,6 +309,9 @@ def on_demand_buy_candidates(
                 "before each contribution date",
             }
         conn.commit()
+        from agent.watchlist import with_watchlist
+
+        rt = replace(rt, cfg=with_watchlist(rt.cfg, conn))
         ctx = JobContext(conn, rt.clock, "live")
         fn = handler or (lambda c: _buy_candidates(rt, c, on_demand=True))
         result = run_job(ON_DEMAND_BUY_JOB, ctx, {ON_DEMAND_BUY_JOB: fn})
@@ -476,6 +481,10 @@ def dispatch(name: str, rt: Runtime, force: bool = False, mark: bool = True) -> 
         return "not-due"
     role = LOG_ROLE.get(name, "agent_reader")
     with psycopg.connect(rt.dsn(role)) as conn:
+        if role in WATCHLIST_ROLES:
+            from agent.watchlist import with_watchlist
+
+            rt = replace(rt, cfg=with_watchlist(rt.cfg, conn))
         ctx = JobContext(conn, rt.clock, "live")
         handler = HANDLERS.get(name)
         fn = (lambda c: handler(rt, c)) if handler else REGISTRY[name]
