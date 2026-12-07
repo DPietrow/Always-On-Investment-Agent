@@ -142,7 +142,7 @@ def render(
 ) -> list[str]:
     """``footer``: a closing line (where to rate and reply); it ends the last message, which
     carries the thread."""
-    excerpts = {e["cite"]: e for c in packet.body["candidates"] for e in c["excerpts"]}
+    excerpts = packet.excerpts
     order: list[str] = []
 
     def refs(cites: list[str]) -> str:
@@ -175,8 +175,12 @@ def render(
             "📝 Your rules I can't enforce automatically (kept as notes): "
             + "; ".join(u["content"] for u in unenforced)
         )
-    # Picks and watch items lead (owner preference 2026-12-06, "lead with the picks"); holdings
-    # news, then macro, follow as context. Citation numbers follow this reading order.
+    # The market synopsis comes first as context (owner request 2026-12-07), then picks and
+    # watch items (2026-12-06, "lead with the picks"), then holdings news. Citation numbers
+    # follow this reading order. The report's `macro` key carries the synopsis bullets.
+    lines += ["", "**Market synopsis**"] + [
+        f"• {b.text} {refs(b.cites)}".rstrip() for b in report.macro
+    ]
     picks = [i for i in report.items if i.kind == "pick"]
     watch = [i for i in report.items if i.kind == "watch"]
     for title, group in (("Picks", picks), ("Watch items", watch)):
@@ -198,7 +202,6 @@ def render(
         lines += [
             f"• **{n.ticker}**: {n.text} {refs(n.cites)}".rstrip() for n in report.holdings_news
         ]
-    lines += ["", "**Macro**"] + [f"• {b.text} {refs(b.cites)}".rstrip() for b in report.macro]
     if report.open_questions:
         lines += ["", "**Your open questions**"]
         lines += [

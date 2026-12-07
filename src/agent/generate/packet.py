@@ -23,12 +23,22 @@ from agent.generate.screen import ScreenResult, screen
 from agent.inbox.retrieval import search
 from agent.schedule import calendar as cal
 
-PACKET_VERSION = 3  # v2: portfolio checks (weights only); v3: independent_sources, pick_eligible
+# v2: portfolio checks (weights only); v3: independent_sources, pick_eligible; v4: market stories
+PACKET_VERSION = 4
 MAX_CANDIDATES = 8
 MAX_EXCERPTS = 8
 EXCERPT_CHARS = 900
 EXCERPT_DAYS = 120
 MACRO_SERIES = ("T10Y2Y", "CPIAUCSL", "FEDFUNDS", "ICSA", "RSAFS", "BAMLH0A0HYM2")
+# Market synopsis (owner request 2026-12-07): stories from the general news feed and the
+# newsletters since the last close, ranked by how many outlets cover them.
+STORY_SIM = 0.74  # same story; calibrated on live news (same event >= ~0.74, related ~0.70)
+STORY_MIN_CHARS = 120  # shorter chunks are newsletter section labels or bare headlines
+MAX_STORIES = 8
+MIN_STORIES = 4  # single-outlet stories fill up to this many when few are corroborated
+STORY_EXCERPTS = 2
+STORY_CHARS = 600
+SEED_TYPES = ("market_news", "newsletter")
 
 
 @dataclass(frozen=True)
@@ -37,10 +47,17 @@ class Packet:
     hash: str
 
     @property
+    def excerpts(self) -> dict[str, dict]:
+        """Every citable excerpt by cite id: the candidates' and the market stories'."""
+        out = {e["cite"]: e for c in self.body["candidates"] for e in c["excerpts"]}
+        for s in (self.body.get("market") or {}).get("stories", []):
+            for e in s["excerpts"]:
+                out.setdefault(e["cite"], e)
+        return out
+
+    @property
     def excerpt_ids(self) -> set[str]:
-        return {e["cite"] for c in self.body["candidates"] for e in c["excerpts"]} | {
-            e["cite"] for e in self.body.get("market_excerpts", [])
-        }
+        return set(self.excerpts)
 
 
 def canonical(body: dict) -> str:
@@ -196,6 +213,120 @@ def newsletters(conn, as_of: dt.datetime) -> list[dict]:
     return [
         {"doc_id": i, "source": s.removeprefix("gmail:"), "title": t, "available_at": a.isoformat()}
         for i, s, t, a in rows
+    ]
+
+
+def market_since(run_date: dt.date, as_of: dt.datetime) -> dt.datetime:
+    """Start of the synopsis window: the previous close (Friday's on a Monday), at least 24h."""
+    return min(as_of - dt.timedelta(hours=24), cal.market_close(cal.previous_trading_day(run_date)))
+
+
+STORY_POOL = """
+WITH pool AS (
+    SELECT c.chunk_id, c.embedding, c.header, c.body, d.doc_id, d.doc_type, d.source,
+           d.available_at, d.cluster_id, d.trust_tier
+    FROM text.chunks c JOIN text.documents d USING (doc_id)
+    WHERE d.available_at > %(since)s AND d.available_at <= %(as_of)s
+      AND d.doc_type IN ('market_news', 'newsletter', 'news')
+      AND c.embedding IS NOT NULL AND length(c.body) >= %(min_chars)s
+)
+"""
+STORY_CHUNKS = (
+    STORY_POOL
+    + """
+SELECT chunk_id, doc_type, source, header, body, available_at,
+       coalesce(cluster_id, doc_id), trust_tier
+FROM pool
+"""
+)
+STORY_PAIRS = (
+    STORY_POOL
+    + """
+SELECT s.chunk_id, o.chunk_id
+FROM pool s JOIN pool o ON o.doc_id <> s.doc_id AND (s.embedding <=> o.embedding) < 1 - %(sim)s
+WHERE s.doc_type = ANY(%(seeds)s)
+"""
+)
+
+
+def market_stories(conn, as_of: dt.datetime, since: dt.datetime) -> list[dict]:
+    """The day's biggest market stories, for the synopsis.
+
+    Seeds are chunks of the general news feed and the newsletters in the window. Two chunks
+    tell the same story when their embeddings are within STORY_SIM; a story's weight is the
+    number of distinct outlets telling it. Company news in the window corroborates a story (and
+    can supply its second excerpt) but never starts one. Greedy leader grouping: the
+    most-covered seed starts a story and takes its same-story seeds. Stories covered by two or
+    more outlets come first; single-outlet ones fill up to MIN_STORIES. Each story keeps up to
+    STORY_EXCERPTS excerpts, one per outlet."""
+    params = {
+        "since": since,
+        "as_of": as_of,
+        "min_chars": STORY_MIN_CHARS,
+        "seeds": list(SEED_TYPES),
+        "sim": STORY_SIM,
+    }
+    keys = ("chunk_id", "doc_type", "source", "header", "body", "available_at", "cluster_id")
+    info = {
+        row[0]: {**dict(zip(keys, row, strict=False)), "trust_tier": row[7]}
+        for row in conn.execute(STORY_CHUNKS, params).fetchall()
+    }
+    near: dict[int, set[int]] = {c: set() for c in info}
+    for a, b in conn.execute(STORY_PAIRS, params).fetchall():
+        near[a].add(b)
+    seeds = {c: i for c, i in info.items() if i["doc_type"] in SEED_TYPES}
+    outlets = {c: {info[c]["source"]} | {info[o]["source"] for o in near[c]} for c in seeds}
+
+    def rank(c: int) -> tuple:  # most outlets, then newest
+        return (-len(outlets[c]), -info[c]["available_at"].timestamp(), c)
+
+    def newest(c: int) -> tuple:
+        return (-info[c]["available_at"].timestamp(), c)
+
+    taken: set[int] = set()
+    stories = []
+    for lead in sorted(seeds, key=rank):
+        if lead in taken:
+            continue
+        members = [
+            lead,
+            *sorted((c for c in near[lead] if c in seeds and c not in taken), key=rank),
+        ]
+        taken.update(members)
+        told_by = set().union(*(outlets[m] for m in members))
+        corroborating = sorted((c for c in near[lead] if c not in seeds), key=newest)
+        picked, seen = [], set()
+        for c in [*members, *corroborating]:  # one excerpt per outlet
+            if info[c]["source"] in seen:
+                continue
+            seen.add(info[c]["source"])
+            picked.append(info[c])
+            if len(picked) >= STORY_EXCERPTS:
+                break
+        stories.append((len(told_by), info[lead]["available_at"], picked))
+    corroborated = [s for s in stories if s[0] >= 2]
+    single = [s for s in stories if s[0] < 2]
+    chosen = (corroborated + single[: max(0, MIN_STORIES - len(corroborated))])[:MAX_STORIES]
+    return [
+        {
+            "outlets": n,
+            "excerpts": [
+                {
+                    "cite": f"c{m['chunk_id']}",
+                    "chunk_id": m["chunk_id"],
+                    "doc_type": m["doc_type"],
+                    "source": m["source"],
+                    "header": m["header"],
+                    "available_at": m["available_at"].isoformat(),
+                    "cluster_id": m["cluster_id"],
+                    "trust_tier": m["trust_tier"],
+                    "untrusted": True,
+                    "text": _clean(m["body"])[:STORY_CHARS],
+                }
+                for m in picked
+            ],
+        }
+        for n, _, picked in chosen
     ]
 
 
@@ -357,6 +488,10 @@ def build_packet(
         "run_date": run_date.isoformat(),
         "policy": cfg.policy.model_dump(mode="json"),
         "macro": macro_snapshot(conn, as_of),
+        "market": {
+            "since": (since := market_since(run_date, as_of)).isoformat(),
+            "stories": market_stories(conn, as_of, since),
+        },
         "benchmarks": benchmark_moves(conn, cfg.universe.benchmarks, as_of),
         "candidates": candidates,
         "excluded": [{"ticker": r.ticker, "reasons": r.reasons} for r in results if not r.passed],

@@ -560,7 +560,7 @@ def store_tags(
 
 ROUNDUP_MIN = 3  # a headline naming this many followed companies is a round-up
 OWN_COMPANY_TYPES = ("transcript", "10-K", "10-Q")
-TITLED_TYPES = ("news", "newsletter")
+TITLED_TYPES = ("news", "market_news", "newsletter")
 
 
 def own_ticker(doc_type: str, payload: dict | None) -> str | None:

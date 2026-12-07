@@ -79,7 +79,7 @@ def test_edits_validated(tmp_path):
     }
     p = judge.build_proposal(good, d)
     assert "+Be concise. Never compute numbers." in p.diff or "Never compute numbers" in p.diff
-    assert "-version: v6" in p.diff and "+version: v7" in p.diff
+    assert "-version: v7" in p.diff and "+version: v8" in p.diff
     for bad_edit in (
         {"find": "nonexistent text", "replace": "y"},
         {"find": "the", "replace": "y"},  # occurs many times

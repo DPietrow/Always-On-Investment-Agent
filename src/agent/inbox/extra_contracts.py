@@ -112,4 +112,11 @@ def _finnhub(cfg) -> str:
     )
     if "earningsCalendar" not in cal:
         raise SourceError("finnhub: calendar schema changed")
-    return f"news {len(news)}, rec {len(rec)}, earnings {len(earn)}, calendar ok"
+    market = src._get("/news", category="general")
+    _require(isinstance(market, list) and market, "finnhub: no general market news")
+    if not {"id", "datetime", "headline", "source", "summary"} <= market[0].keys():
+        raise SourceError("finnhub: general news schema changed")
+    return (
+        f"news {len(news)}, rec {len(rec)}, earnings {len(earn)}, calendar ok,"
+        f" market news {len(market)}"
+    )
