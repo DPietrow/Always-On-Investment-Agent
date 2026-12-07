@@ -154,8 +154,8 @@ def build(
     days = cal.trading_days(start_day, end_day)
     missed_reports = [d for d in days if d < end_day or now.astimezone(ET).hour >= 12]
     head = (
-        f"**Welcome back.** Offline {since.astimezone(ET):%a %Y-%m-%d %H:%M} to "
-        f"{now.astimezone(ET):%a %Y-%m-%d %H:%M} ET; {len(missed_reports)} daily report(s) "
+        f"**Welcome back.** Offline {since.astimezone(ET):%a, %Y-%m-%d %H:%M} to "
+        f"{now.astimezone(ET):%a, %Y-%m-%d %H:%M} ET; {len(missed_reports)} daily report(s) "
         "were not posted (missed reports are folded into this digest, never reconstructed)."
     )
     sections = [

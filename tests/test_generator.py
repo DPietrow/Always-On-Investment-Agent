@@ -92,7 +92,7 @@ def test_golden_render_structure():
     parts = render(parse_report(json.dumps(GOOD)), PACKET)
     text = "\n".join(parts)
     for section in (
-        "**Daily report: 2026-03-13**",
+        "**Daily report: March 13th, 2026**",
         "**Macro**",
         "**Holdings & watchlist news**",
         "**Watch items**",
@@ -103,7 +103,7 @@ def test_golden_render_structure():
         assert section in text
     assert "[1]" in text and "[2]" in text
     assert not re.search(r"\bc\d{3}\b", text), "raw cite ids leaked"
-    assert "[1] [EXM | Q1 FY26 call | Jane Doe | Q&A] (2026-03-02)" in text
+    assert "[1] [EXM | Q1 FY26 call | Jane Doe | Q&A] (March 2nd, 2026)" in text
     assert "evil.example" not in text  # excerpt text is never copied into the report
     assert all(len(p) <= DISCORD_LIMIT for p in parts)
 

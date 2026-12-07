@@ -118,7 +118,7 @@ def test_sync_question_is_tagged_and_recorded_in_chat_history(conn, role_dsn, mi
 
     from agent import runner
     from agent.clock import SimClock
-    from agent.outbox import FakeDiscord
+    from agent.outbox import FakeDiscord, humanize_dates
 
     cid = reconcile.record_claim(conn, "EXM", "buy", None, at_et(MON, 10))
     reconcile.after_sync(conn, at_et(MON, 19))
@@ -133,7 +133,7 @@ def test_sync_question_is_tagged_and_recorded_in_chat_history(conn, role_dsn, mi
         c.execute("DELETE FROM agent.messages WHERE channel_id = '100000000000000022'")
         c.commit()
     runner._post_chat(rt, NS(conn=conn), question)  # broker_sync, as in the sync job
-    assert fake.posts == [("chat", question)]
+    assert fake.posts == [("chat", humanize_dates(question))]  # Discord shows "March 9th, 2026"
     with psycopg.connect(migrated_dsn) as c:
         assert c.execute(
             "SELECT author, body FROM agent.messages WHERE channel_id = '100000000000000022'"
