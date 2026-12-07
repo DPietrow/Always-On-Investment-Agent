@@ -28,6 +28,31 @@ SHARED_NEWS = {
     "image": "",
 }
 
+MARKET_NEWS = [
+    {
+        "id": 7001,
+        "datetime": int(at_et(D(2026, 3, 13), 7).timestamp()),
+        "category": "top news",
+        "headline": "Fed holds rates steady, signals patience",
+        "related": "",
+        "source": "Reuters",
+        "summary": "The Federal Reserve left rates unchanged.",
+        "url": "https://news.example.test/m1",
+        "image": "",
+    },
+    {
+        "id": 7002,
+        "datetime": int(at_et(D(2026, 3, 13), 8).timestamp()),
+        "category": "top news",
+        "headline": "Oil falls as supply rises",
+        "related": "",
+        "source": "CNBC",
+        "summary": "Crude dropped.",
+        "url": "https://news.example.test/m2",
+        "image": "",
+    },
+]
+
 
 def _routes(ticker):
     return {
@@ -98,6 +123,9 @@ def _routes(ticker):
 
 def _handler(request):
     assert request.headers["X-Finnhub-Token"] == "test-token"
+    if request.url.path == "/api/v1/news":  # the general market feed (no symbol)
+        assert request.url.params["category"] == "general"
+        return httpx.Response(200, json=MARKET_NEWS)
     if request.url.params["symbol"] == "FUNDX":  # free tier: no access for this symbol
         return httpx.Response(403, json={"error": "You don't have access to this resource."})
     return httpx.Response(200, json=_routes(request.url.params["symbol"])[request.url.path])
@@ -107,7 +135,12 @@ def test_no_access_symbol_is_skipped_not_fatal(ctx):
     src = _source(ctx, ["FUNDX", "AAA"])
     assert ingest(src, ctx).status == "success"
     assert src.skipped and all(s.startswith("FUNDX/") for s in src.skipped)
-    assert ctx.conn.execute("SELECT count(*) FROM text.documents").fetchone()[0] == 2
+    assert (
+        ctx.conn.execute("SELECT count(*) FROM text.documents WHERE doc_type = 'news'").fetchone()[
+            0
+        ]
+        == 2
+    )
 
 
 @pytest.fixture
@@ -139,6 +172,53 @@ def test_news_stored_once_and_linked_to_both_tickers(ctx):
     assert titles["AAA news"] == ["AAA"]
     assert len(docs) == 3
     assert docs[0][2] == at_et(D(2026, 3, 12), 9)
+
+
+def test_market_news_is_stored_without_a_ticker_label_live_only(ctx):
+    assert ingest(_source(ctx), ctx).status == "success"
+    rows = ctx.conn.execute(
+        "SELECT d.title, d.source, d.available_at, d.trust_tier,"
+        " (SELECT count(*) FROM text.doc_tickers t WHERE t.doc_id = d.doc_id)"
+        " FROM text.documents d WHERE d.doc_type = 'market_news' ORDER BY d.available_at"
+    ).fetchall()
+    assert rows == [
+        (
+            "Fed holds rates steady, signals patience",
+            "finnhub:Reuters",
+            at_et(D(2026, 3, 13), 7),
+            2,
+            0,
+        ),
+        ("Oil falls as supply rises", "finnhub:CNBC", at_et(D(2026, 3, 13), 8), 2, 0),
+    ]
+    ingest(_source(ctx), ctx)  # a rerun stores nothing new
+    n = "SELECT count(*) FROM text.documents WHERE doc_type = 'market_news'"
+    assert ctx.conn.execute(n).fetchone()[0] == 2
+    # a backfill window in the past never asks the feed (it has no history)
+    ctx.conn.execute("TRUNCATE text.documents CASCADE")
+    ctx.conn.execute("ALTER TABLE raw.documents DISABLE TRIGGER documents_immutable")
+    ctx.conn.execute("DELETE FROM raw.documents WHERE source = 'finnhub'")
+    ctx.conn.execute("ALTER TABLE raw.documents ENABLE TRIGGER documents_immutable")
+    ctx.conn.commit()
+    http = HttpClient("finnhub", transport=httpx.MockTransport(_handler), clock=ctx.clock)
+    past = FinnhubSource(["AAA"], "test-token", http, D(2026, 1, 1), D(2026, 2, 1))
+    assert ingest(past, ctx).status == "success"
+    assert ctx.conn.execute(n).fetchone()[0] == 0
+
+
+def test_market_news_chunks_are_labelled_market():
+    from agent.inbox.index import document_chunks
+
+    row = {
+        "payload": {"kind": "market_news", "item": MARKET_NEWS[0]},
+        "tickers": None,
+        "published_at": at_et(D(2026, 3, 13), 7),
+        "doc_type": "market_news",
+        "title": MARKET_NEWS[0]["headline"],
+    }
+    text, chunks = document_chunks(row)
+    assert text.startswith("Fed holds rates steady")
+    assert [c.header for c in chunks] == ["[Market | Finnhub | 2026-03-13]"]
 
 
 def test_recommendations_historical_vs_current_snapshot(ctx):
@@ -177,7 +257,9 @@ def test_metrics_and_calendar(ctx):
 def test_etf_with_no_data_is_fine(ctx):
     result = ingest(_source(ctx, ["ETF"]), ctx)
     assert result.status == "success"
-    assert ctx.conn.execute("SELECT count(*) FROM text.documents").fetchone()[0] == 0
+    # no company documents for the ETF (the general market feed is not per ticker)
+    q = "SELECT count(*) FROM text.documents WHERE doc_type <> 'market_news'"
+    assert ctx.conn.execute(q).fetchone()[0] == 0
 
 
 def test_rerun_same_day_adds_nothing(ctx):

@@ -27,6 +27,7 @@ from agent.inbox.tagging import (
 from agent.jobs import JobContext, run_job
 
 JOB = "index-text"
+NEWS_TYPES = ("news", "market_news")  # Finnhub company news; the general market feed
 
 
 @dataclass
@@ -51,10 +52,11 @@ def document_chunks(row: dict) -> tuple[str, list[chunking.Chunk]]:
         _, form_label, item = [p.strip() for p in row["title"].split("|")]
         text = body["sections"][item]
         return text, chunking.chunk_filing_section(body["filing"]["ticker"], form_label, item, text)
-    if doc_type == "news":
+    if doc_type in NEWS_TYPES:
         item = body["item"]
         text = f"{item['headline']}\n\n{item.get('summary') or ''}"
-        return text, chunking.chunk_news(ticker, date, item["headline"], item.get("summary", ""))
+        label = "Market" if doc_type == "market_news" else ticker
+        return text, chunking.chunk_news(label, date, item["headline"], item.get("summary", ""))
     if doc_type == "newsletter":
         text = clean_text(message_html(body))
         return text, chunking.chunk_newsletter(sender_name(body), date, row["title"] or "", text)
@@ -105,7 +107,7 @@ def index_documents(
         result = tag_text(f"{row['title'] or ''}\n{text}", uni, resolver)
         passing = (
             news_demotions(row["title"], result, uni, resolver)
-            if row["doc_type"] == "news"
+            if row["doc_type"] in NEWS_TYPES
             else set()
         )
         store_tags(conn, row["doc_id"], result, passing)
@@ -214,7 +216,7 @@ def retag_documents(
         result = tag_text(f"{row['title'] or ''}\n{text}", uni, resolver)
         passing = (
             news_demotions(row["title"], result, uni, resolver)
-            if row["doc_type"] == "news"
+            if row["doc_type"] in NEWS_TYPES
             else set()
         )
         store_tags(conn, doc_id, result, passing)

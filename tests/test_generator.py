@@ -93,7 +93,7 @@ def test_golden_render_structure():
     text = "\n".join(parts)
     for section in (
         "**Daily report: March 13th, 2026**",
-        "**Macro**",
+        "**Market synopsis**",
         "**Holdings & watchlist news**",
         "**Watch items**",
         "**Sources**",
@@ -102,16 +102,47 @@ def test_golden_render_structure():
     ):
         assert section in text
     assert "[1]" in text and "[2]" in text
-    # owner preference: picks/watch items first, then holdings news, then macro
+    # owner preference: market synopsis first as context, then picks/watch items, then
+    # holdings news
     pos = [
         text.index(h)
-        for h in ("**Watch items**", "**Holdings & watchlist news**", "**Macro**", "**Sources**")
+        for h in (
+            "**Market synopsis**",
+            "**Watch items**",
+            "**Holdings & watchlist news**",
+            "**Sources**",
+        )
     ]
     assert pos == sorted(pos)
     assert not re.search(r"\bc\d{3}\b", text), "raw cite ids leaked"
     assert "[1] [EXM | Q1 FY26 call | Jane Doe | Q&A] (March 2nd, 2026)" in text
     assert "evil.example" not in text  # excerpt text is never copied into the report
     assert all(len(p) <= DISCORD_LIMIT for p in parts)
+
+
+def test_synopsis_cites_market_stories_first():
+    story = {
+        "cite": "c303",
+        "chunk_id": 303,
+        "doc_type": "market_news",
+        "source": "finnhub:Reuters",
+        "header": "[Market | Finnhub | 2026-03-12]",
+        "available_at": "2026-03-12T18:00:00-04:00",
+        "cluster_id": 9,
+        "trust_tier": 2,
+        "untrusted": True,
+        "text": "Fed holds rates steady.",
+    }
+    body = {**BODY, "market": {"since": "x", "stories": [{"outlets": 3, "excerpts": [story]}]}}
+    packet = Packet(body, packet_hash(body))
+    assert "c303" in packet.excerpt_ids and "c101" in packet.excerpt_ids
+    report = parse_report(
+        json.dumps({**GOOD, "macro": [{"text": "The Fed held rates.", "cites": ["c303"]}]})
+    )
+    text = "\n".join(render(report, packet))
+    assert "• The Fed held rates. [1]" in text
+    assert "[1] [Market | Finnhub | March 12th, 2026] (March 12th, 2026)" in text
+    assert text.index("**Market synopsis**") < text.index("**Watch items**")
 
 
 def test_render_is_deterministic():
@@ -175,7 +206,7 @@ def test_generate_uses_packet_and_feedback():
     backend = Backend("Here you go:\n" + json.dumps(GOOD))
     client = LLMClient(backend, "report", True, 45.0)
     report, prompt = generate(client, PACKET, feedback="- citation c999 not in packet")
-    assert report.items[0].ticker == "EXM" and prompt.version == "v6"
+    assert report.items[0].ticker == "EXM" and prompt.version == "v7"
     assert "<packet>" in backend.users[0] and "c999 not in packet" in backend.users[0]
     assert client.usage["cost_usd"] > 0
 

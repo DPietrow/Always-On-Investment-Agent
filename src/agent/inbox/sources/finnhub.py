@@ -4,6 +4,9 @@ premium and not used.
 
 Point-in-time rules (conservative; documented in PROGRESS.md):
 * news: visible from its publish time.
+* market news (owner request 2026-12-07, the report's market synopsis): the general feed
+  (``/news?category=general``, the latest ~100 headlines, no history), live runs only. Stored
+  as doc_type ``market_news`` with no ticker label; the text pipeline tags what it names.
 * recommendation trends: monthly periods before the current month are treated as historical
   snapshots (as_of = period); the current period is snapshotted daily (as_of = today).
 * earnings surprises: visible from min(fetch time, quarter end + 60 days).
@@ -110,6 +113,8 @@ class FinnhubSource:
                     "metric", t, "/stock/metric", today, fetched_at, meta, metric="all"
                 )
             yield from self._calendar(t, today, fetched_at, meta)
+        if self.end is None or self.end >= clock.today():  # the feed has no history
+            yield from self._market_news(today, meta)
 
     # --- helpers -------------------------------------------------------------------------
 
@@ -136,6 +141,23 @@ class FinnhubSource:
                 url=item.get("url"),
                 watermark=end.isoformat(),
                 meta={**meta, "ticker": t},
+            )
+
+    def _market_news(self, today: dt.date, meta: dict) -> Iterator[Payload]:
+        items = self._get("/news", category="general")
+        if not isinstance(items, list):
+            raise SourceError("finnhub: general news is not a list")
+        for item in items:
+            if not {"id", "datetime", "headline"} <= item.keys():
+                raise SourceError("finnhub: general news item missing keys")
+            yield Payload(
+                self.name,
+                f"market:{item['id']}",
+                from_unix(item["datetime"]),
+                {"kind": "market_news", "item": {k: v for k, v in item.items() if k != "related"}},
+                url=item.get("url"),
+                watermark=today.isoformat(),
+                meta=meta,
             )
 
     def _snapshot(self, kind, t, path, today, fetched_at, meta, **params) -> Iterator[Payload]:
@@ -192,6 +214,8 @@ class FinnhubSource:
         fetched_at = dt.datetime.fromisoformat(payload.meta["fetched_at"])
         if kind == "news":
             self._norm_news(conn, raw_id, payload, fetched_at)
+        elif kind == "market_news":
+            self._norm_news(conn, raw_id, payload, fetched_at, doc_type="market_news")
         elif kind == "calendar":
             r, t = payload.body["row"], payload.body["ticker"]
             conn.execute(
@@ -227,22 +251,25 @@ class FinnhubSource:
                 (t, _feed_relevance(conn, t, payload.body["item"]), raw_id),
             )
 
-    def _norm_news(self, conn, raw_id, payload, fetched_at) -> None:
+    def _norm_news(self, conn, raw_id, payload, fetched_at, doc_type: str = "news") -> None:
         item = payload.body["item"]
         doc_id = conn.execute(
             "INSERT INTO text.documents (raw_id, source, doc_type, published_at, available_at,"
-            " known_at, title, trust_tier) VALUES (%s, %s, 'news', %s, %s, %s, %s, 2)"
+            " known_at, title, trust_tier) VALUES (%s, %s, %s, %s, %s, %s, %s, 2)"
             " RETURNING doc_id",
             (
                 raw_id,
                 f"finnhub:{item.get('source') or 'news'}",
+                doc_type,
                 payload.available_at,
                 payload.available_at,
                 max(fetched_at, payload.available_at),
                 item["headline"],
             ),
         ).fetchone()[0]
-        t = payload.meta["ticker"]
+        t = payload.meta.get("ticker")
+        if t is None:  # market news: no feed label
+            return
         conn.execute(
             "INSERT INTO text.doc_tickers (doc_id, ticker, relevance) VALUES (%s, %s, %s)"
             " ON CONFLICT DO NOTHING",
