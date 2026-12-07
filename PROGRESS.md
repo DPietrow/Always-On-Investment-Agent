@@ -444,3 +444,4 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - The acknowledgement says it's running and gives the median of past buy-candidates run times (default 180 s).
   - Outbox post_report takes a channel; run_report takes job_name/channel.
   - Full suite 834 passed. Not run live: it would post to the real #chat and spend Opus; the owner can try it.
+- Owner feedback (chat): (1) a memory proposal was acknowledged twice: the model announced it, then the bot appended the proposal line. Chat prompt v7: the proposal and its ✅ line are added automatically; the model doesn't announce them. (2) "around 2026-12-20:" wasn't written out: the date rule skipped anything followed by ':'; now only ':<digit>' (a time) is skipped. (3) the bot couldn't see its on-demand run count (chat_reader can't read job_runs): run_buy_candidates check_only returns used/left without running (no permission change). Full suite 835 passed.

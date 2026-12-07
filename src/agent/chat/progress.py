@@ -90,7 +90,7 @@ class Progress:
         fetch_s, fetch_ticker = 0.0, None
         tools_s = buy_s = 0.0
         for name, args in calls:
-            if name == "run_buy_candidates":
+            if name == "run_buy_candidates" and not args.get("check_only"):
                 buy_s = self._estimate(self.buy_estimate, (), 180.0)
             elif name == "fetch_company_documents":
                 fetch_ticker = str(args.get("ticker", "")).upper()

@@ -179,8 +179,8 @@ def test_buy_candidates_tool_offered_only_with_a_runner(migrated_dsn, reader_dsn
 
     calls = []
 
-    def buyer():
-        calls.append(1)
+    def buyer(check_only=False):
+        calls.append(check_only)
         return {"status": "posted in #chat", "items": [{"ticker": "EXM", "kind": "pick"}]}
 
     with psycopg.connect(reader_dsn) as writer:
@@ -189,7 +189,7 @@ def test_buy_candidates_tool_offered_only_with_a_runner(migrated_dsn, reader_dsn
         reply = respond(
             LLMClient(model, "chat", True, 45.0), ctx, writer, [], "buy candidates now", buyer=buyer
         )
-        assert calls == [1] and reply.text == "Posted: one pick, EXM."
+        assert calls == [False] and reply.text == "Posted: one pick, EXM."
         assert BUY_NAME in model.tools
         model = Recording(text("ok"))
         respond(LLMClient(model, "chat", True, 45.0), ctx, writer, [], "hi")

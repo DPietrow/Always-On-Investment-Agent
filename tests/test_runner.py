@@ -96,7 +96,10 @@ def test_on_demand_buy_candidates_capped_per_day(rt):
         ran.append(1)
         ctx.extra["run_id"] = None
 
+    assert runner.on_demand_buy_candidates(r, handler, check_only=True)["runs_left_today"] == 2
     assert runner.on_demand_buy_candidates(r, handler)["runs_left_today"] == 1
+    check = runner.on_demand_buy_candidates(r, handler, check_only=True)
+    assert (check["used_today"], check["runs_left_today"], len(ran)) == (1, 1, 1)  # ran nothing
     assert runner.on_demand_buy_candidates(r, handler)["runs_left_today"] == 0
     third = runner.on_demand_buy_candidates(r, handler)
     assert third["status"] == "daily limit reached" and len(ran) == 2

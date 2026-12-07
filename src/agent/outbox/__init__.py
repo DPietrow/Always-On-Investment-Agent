@@ -32,9 +32,9 @@ ALLOWED_LINK = re.compile(r"https://github\.com/DPietrow/Always-On-Investment-Ag
 
 
 # ISO dates shown to the owner read "December 7th, 2026" (owner request 2026-12-06). Only whole
-# dates: timestamps (2026-12-07T16:30), longer digit runs and ranges are left alone. Applied as
+# dates: timestamps (2026-12-07T16:30, 2026-12-07:16), longer digit runs are left alone. Applied as
 # text leaves for Discord; what is stored (and read back by the model) keeps ISO dates.
-ISO_DATE = re.compile(r"(?<![\w-])(\d{4})-(\d{2})-(\d{2})(?![\w:-])")
+ISO_DATE = re.compile(r"(?<![\w-])(\d{4})-(\d{2})-(\d{2})(?![\w-]|:\d)")
 
 
 def long_date(d: dt.date) -> str:

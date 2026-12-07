@@ -163,12 +163,17 @@ BUY_SCHEMA = {
         "Run a fresh buy-candidates analysis now (the deeper model, same as the scheduled run "
         "before each contribution) and post it in #chat with a thread. Only when the owner asks "
         "for buy candidates or picks now. At most 2 a day; takes a few minutes. Returns the "
-        "posted picks; afterwards reply with a short summary, not the whole report."
+        "posted picks; afterwards reply with a short summary, not the whole report. With "
+        "check_only: true it runs nothing and returns how many runs are left today."
     ),
-    "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    "input_schema": {
+        "type": "object",
+        "properties": {"check_only": {"type": "boolean"}},
+        "additionalProperties": False,
+    },
 }
 
-BuyRunner = Callable[[], dict]
+BuyRunner = Callable[..., dict]
 
 
 @dataclass
@@ -320,7 +325,8 @@ def respond(
                 if block.name == BUY_NAME:
                     if buyer is None:
                         raise ToolError("on-demand buy candidates are unavailable")
-                    out = json.dumps(buyer(), default=str)
+                    check = bool(dict(block.input).get("check_only", False))
+                    out = json.dumps(buyer(check_only=check), default=str)
                 elif block.name == FETCH_NAME:
                     if fetcher is None:
                         raise ToolError("document fetching is unavailable")

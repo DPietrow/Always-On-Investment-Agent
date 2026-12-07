@@ -101,3 +101,12 @@ def test_buy_candidates_run_acknowledged_with_its_estimate():
     clock.t = 3
     p.before_tools([("run_buy_candidates", {})], 3)  # 3 + 170 + 1 x 3
     assert len(said) == 1 and "buy-candidates" in said[0] and "about 3 minutes" in said[0]
+
+
+def test_checking_runs_left_is_instant():
+    said, clock = [], Clock()
+    p = Progress(said.append, None, lambda: 170.0, clock=clock)
+    clock.t = 3
+    p.before_tools([("run_buy_candidates", {"check_only": True})], 3)
+    p.finish()
+    assert said == []
