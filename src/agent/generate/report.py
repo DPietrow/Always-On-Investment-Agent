@@ -206,6 +206,11 @@ def render(
 
 
 def split_messages(text: str, limit: int = DISCORD_LIMIT) -> list[str]:
+    """Split for Discord. Dates are written out first ("December 7th, 2026"), so the longer
+    text is what gets measured against the limit."""
+    from agent.outbox import humanize_dates
+
+    text = humanize_dates(text)
     parts, buf = [], ""
     for line in text.split("\n"):
         while len(line) > limit:  # a single overlong line is hard-wrapped

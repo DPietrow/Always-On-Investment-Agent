@@ -171,7 +171,7 @@ def test_away_command(setup):
     reader, _, owner = setup
     model, sent = Model(), Sent()
     core(reader, model, sent).on_message(msg(30, content="/away until Monday"))
-    assert model.calls == 0 and "Away noted until Monday 2026-03-16" in sent.items[-1][1]
+    assert model.calls == 0 and "Away noted until Monday, March 16th, 2026" in sent.items[-1][1]
     with psycopg.connect(owner) as c:
         assert c.execute("SELECT count(*) FROM agent.away_periods").fetchone()[0] == 1
 

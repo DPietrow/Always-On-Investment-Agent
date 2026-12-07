@@ -49,7 +49,7 @@ def test_missing_report_alert_posts_to_log_and_marks_slot(rt):
         sc.commit()
     assert runner.dispatch("missing-report-check", r) == "success"
     assert rt.fake.posts and rt.fake.posts[0][0] == "log"
-    assert "No daily report for 2026-03-13" in rt.fake.posts[0][1]
+    assert "No daily report for March 13th, 2026" in rt.fake.posts[0][1]
     with psycopg.connect(rt.owner) as c:
         assert (
             c.execute(

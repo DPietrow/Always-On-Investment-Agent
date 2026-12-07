@@ -8,6 +8,7 @@ carry citations, not URLs) and every message is checked against Discord's length
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
@@ -30,7 +31,31 @@ class OutboxError(RuntimeError):
 ALLOWED_LINK = re.compile(r"https://github\.com/DPietrow/Always-On-Investment-Agent/pull/\d+")
 
 
+# ISO dates shown to the owner read "December 7th, 2026" (owner request 2026-12-06). Only whole
+# dates: timestamps (2026-12-07T16:30), longer digit runs and ranges are left alone. Applied as
+# text leaves for Discord; what is stored (and read back by the model) keeps ISO dates.
+ISO_DATE = re.compile(r"(?<![\w-])(\d{4})-(\d{2})-(\d{2})(?![\w:-])")
+
+
+def long_date(d: dt.date) -> str:
+    """2026-12-07 -> 'December 7th, 2026'."""
+    n = d.day
+    suffix = "th" if 11 <= n % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{d:%B} {n}{suffix}, {d.year}"
+
+
+def humanize_dates(text: str) -> str:
+    def repl(m: re.Match) -> str:
+        try:
+            return long_date(dt.date(int(m[1]), int(m[2]), int(m[3])))
+        except ValueError:  # not a real date (e.g. 2026-13-45): leave it
+            return m[0]
+
+    return ISO_DATE.sub(repl, text)
+
+
 def sanitize(text: str) -> str:
+    text = humanize_dates(text)
     text = URL.sub(lambda m: m[0] if ALLOWED_LINK.fullmatch(m[0]) else "[link removed]", text)
     text = re.sub(r"@(everyone|here)", "@​\\1", text)
     if len(text) > LIMIT:
@@ -90,7 +115,7 @@ class DiscordOutbox:
             ids.append(msg["id"])
         thread = self._post(
             f"/channels/{cid}/messages/{ids[0]}/threads",
-            {"name": thread_name[:100], "auto_archive_duration": 1440},
+            {"name": humanize_dates(thread_name)[:100], "auto_archive_duration": 1440},
         )
         return PostResult(ids, thread["id"])
 
@@ -126,7 +151,7 @@ class FakeDiscord:
             self.posts.append(("daily_report", p))
             ids.append(self._id())
         tid = self._id()
-        self.threads.append((ids[0], thread_name))
+        self.threads.append((ids[0], humanize_dates(thread_name)))
         return PostResult(ids, tid)
 
 
@@ -143,5 +168,7 @@ __all__ = [
     "OutboxError",
     "PostResult",
     "SourceError",
+    "humanize_dates",
+    "long_date",
     "sanitize",
 ]

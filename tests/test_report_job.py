@@ -17,7 +17,7 @@ from agent.generate.report_job import ReportDeps, run_report
 from agent.inbox.embed import EMBED_DIMS
 from agent.jobs import JobContext, run_job
 from agent.llm import Completion, LLMClient
-from agent.outbox import FakeDiscord
+from agent.outbox import FakeDiscord, long_date
 
 pytestmark = pytest.mark.db
 DAY = dt.date(2026, 3, 13)
@@ -100,7 +100,7 @@ def test_newsletter_present_posts_without_banner(conn):
         "SELECT prompt_version, model, packet_hash, cost_usd FROM agent.runs"
     ).fetchone()
     assert run[0] == "v5" and run[1] == "claude-sonnet-5-5" and run[2] and float(run[3]) > 0
-    assert deps.outbox.threads[0][1].startswith(f"[SIM] Report {DAY} · run ")
+    assert deps.outbox.threads[0][1].startswith(f"[SIM] Report {long_date(DAY)} · run ")
     thread = conn.execute("SELECT thread_id, run_id FROM agent.messages").fetchone()
     assert (
         thread[0]

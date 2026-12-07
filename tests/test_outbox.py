@@ -1,5 +1,6 @@
 """P2.4: Outbox validation, FakeDiscord, and the Discord REST client against a mock API."""
 
+import datetime as dt
 import json
 
 import httpx
@@ -33,7 +34,34 @@ def test_fake_discord_report_and_thread():
     fake = FakeDiscord()
     res = fake.post_report(["part one", "part two"], "Report 2026-03-13 · run 7")
     assert [p for _, p in fake.posts] == ["part one", "part two"]
-    assert fake.threads == [(res.message_ids[0], "Report 2026-03-13 · run 7")]
+    assert fake.threads == [(res.message_ids[0], "Report March 13th, 2026 · run 7")]
+
+
+def test_dates_read_as_words():
+    from agent.outbox import humanize_dates, long_date
+
+    assert [long_date(dt.date(2026, 12, d)) for d in (1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 31)] == [
+        f"December {d}, 2026"
+        for d in (
+            "1st",
+            "2nd",
+            "3rd",
+            "4th",
+            "11th",
+            "12th",
+            "13th",
+            "21st",
+            "22nd",
+            "23rd",
+            "31st",
+        )
+    ]
+    assert humanize_dates("closed at $285.39 on 2026-12-04.") == (
+        "closed at $285.39 on December 4th, 2026."
+    )
+    assert sanitize("[GOOG | Finnhub | 2026-12-04]") == "[GOOG | Finnhub | December 4th, 2026]"
+    for keep in ("2026-10-30T16:31:12", "v2026-12-07x", "2026-02-30", "id 12026-12-07"):
+        assert humanize_dates(keep) == keep
 
 
 def test_fake_discord_validates_all_parts_before_posting():

@@ -139,7 +139,7 @@ class BotCore:
                     m.channel_id,
                     m.thread_id,
                     run_id,
-                    f"Away noted until {back:%A %Y-%m-%d}. I'll hold missing-report alerts "
+                    f"Away noted until {back:%A, %Y-%m-%d}. I'll hold missing-report alerts "
                     "and greet you with a catch-up digest when you're back.",
                 )
                 conn.commit()
