@@ -1,4 +1,4 @@
-# Always-On Investment Agent
+# Argus: Always-On Investment Agent
 
 A personal investment research agent that runs on one Windows PC. Every trading morning it reads
 the market, the news, company filings and the owner's newsletters, checks the owner's actual
