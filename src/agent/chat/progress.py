@@ -50,10 +50,13 @@ class Progress:
         self,
         say: Callable[[str], object],
         fetch_estimate: Callable[[str], float] | None = None,
+        buy_estimate: Callable[[], float] | None = None,
         clock: Callable[[], float] = stopwatch,
         threshold: float = THRESHOLD_S,
     ) -> None:
         self.say, self.fetch_estimate, self.clock = say, fetch_estimate, clock
+        self.buy_estimate = buy_estimate
+        self.buy_noted = False
         self.threshold = threshold
         self.t0 = clock()
         self.acked = False
@@ -85,22 +88,32 @@ class Progress:
         now = self.clock() - self.t0
         step_s = max(step_s, MIN_STEP_S)
         fetch_s, fetch_ticker = 0.0, None
-        tools_s = 0.0
+        tools_s = buy_s = 0.0
         for name, args in calls:
-            if name == "fetch_company_documents":
+            if name == "run_buy_candidates":
+                buy_s = self._estimate(self.buy_estimate, (), 180.0)
+            elif name == "fetch_company_documents":
                 fetch_ticker = str(args.get("ticker", "")).upper()
                 fetch_s = max(fetch_s, self._fetch_seconds(fetch_ticker))
             else:
                 tools_s = max(tools_s, TOOL_S.get(name, DEFAULT_TOOL_S))
         steps = STEPS_AFTER_FIRST if fetch_s < self.threshold else STEPS_AFTER_FETCH
-        total = now + max(tools_s, fetch_s) + steps * step_s
+        if buy_s:
+            steps = 1  # after the run: a short summary of what was posted
+        total = now + max(tools_s, fetch_s, buy_s) + steps * step_s
         if self.expected_total is None or total > self.expected_total:
             self.expected_total = total
         remaining = total - now
         with self._lock:
             if self.done:
                 return
-            if not self.acked and total > self.threshold:
+            if buy_s and not self.buy_noted:
+                self.buy_noted = self.acked = True
+                self._post(
+                    "Got it. Running a fresh buy-candidates analysis (the deeper model); it will "
+                    f"post here with a thread for questions. Expect it in {describe(remaining)}."
+                )
+            elif not self.acked and total > self.threshold:
                 self.acked = True
                 self.fetch_noted = fetch_s >= self.threshold
                 self._post(self._ack_text(fetch_ticker if self.fetch_noted else None, remaining))
@@ -114,12 +127,16 @@ class Progress:
     # -- internals ------------------------------------------------------------------------
 
     def _fetch_seconds(self, ticker: str) -> float:
-        if self.fetch_estimate is None:
-            return 0.0
+        return self._estimate(self.fetch_estimate, (ticker,), 60.0)
+
+    @staticmethod
+    def _estimate(fn, args: tuple, default: float) -> float:
+        if fn is None:
+            return 0.0 if args else default
         try:
-            return float(self.fetch_estimate(ticker))
+            return float(fn(*args))
         except Exception:
-            return 60.0
+            return default
 
     @staticmethod
     def _ack_text(fetch_ticker: str | None, remaining: float) -> str:

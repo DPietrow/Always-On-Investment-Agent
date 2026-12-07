@@ -156,6 +156,20 @@ FETCH_SCHEMA = {
 
 Fetcher = Callable[[str], dict]
 
+BUY_NAME = "run_buy_candidates"
+BUY_SCHEMA = {
+    "name": BUY_NAME,
+    "description": (
+        "Run a fresh buy-candidates analysis now (the deeper model, same as the scheduled run "
+        "before each contribution) and post it in #chat with a thread. Only when the owner asks "
+        "for buy candidates or picks now. At most 2 a day; takes a few minutes. Returns the "
+        "posted picks; afterwards reply with a short summary, not the whole report."
+    ),
+    "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+}
+
+BuyRunner = Callable[[], dict]
+
 
 @dataclass
 class Reply:
@@ -264,13 +278,19 @@ def respond(
     prompt: Prompt | None = None,
     fetcher: Fetcher | None = None,
     progress=None,
+    buyer: BuyRunner | None = None,
 ) -> Reply:
     """``progress``: a ``chat.progress.Progress`` told about each step's tool calls (it posts
     the "working on it" message when the answer will be slow)."""
     prompt = prompt or load_prompt("chat")
     messages = build_messages(history, owner_text, thread_report)
     reply = Reply("")
-    schemas = SCHEMAS + WRITE_SCHEMAS + ([FETCH_SCHEMA] if fetcher else [])
+    schemas = (
+        SCHEMAS
+        + WRITE_SCHEMAS
+        + ([FETCH_SCHEMA] if fetcher else [])
+        + ([BUY_SCHEMA] if buyer else [])
+    )
     for _ in range(MAX_TURNS):
         step_start = stopwatch()
         resp = client.converse(prompt, messages, schemas)
@@ -297,7 +317,11 @@ def respond(
                 continue
             reply.tools_used.append(block.name)
             try:
-                if block.name == FETCH_NAME:
+                if block.name == BUY_NAME:
+                    if buyer is None:
+                        raise ToolError("on-demand buy candidates are unavailable")
+                    out = json.dumps(buyer(), default=str)
+                elif block.name == FETCH_NAME:
                     if fetcher is None:
                         raise ToolError("document fetching is unavailable")
                     out = json.dumps(fetcher(str(dict(block.input).get("ticker", ""))), default=str)

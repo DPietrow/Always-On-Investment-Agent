@@ -93,3 +93,11 @@ def test_a_failing_send_never_breaks_the_answer():
 
     p = Progress(boom, lambda t: 60, clock=Clock())
     p.before_tools([("fetch_company_documents", {"ticker": "X"})], 3)  # no exception
+
+
+def test_buy_candidates_run_acknowledged_with_its_estimate():
+    said, clock = [], Clock()
+    p = Progress(said.append, None, lambda: 170.0, clock=clock)
+    clock.t = 3
+    p.before_tools([("run_buy_candidates", {})], 3)  # 3 + 170 + 1 x 3
+    assert len(said) == 1 and "buy-candidates" in said[0] and "about 3 minutes" in said[0]

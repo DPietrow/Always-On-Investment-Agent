@@ -19,6 +19,11 @@ import psycopg
 from agent.generate.packet import Packet
 from agent.generate.report import Report
 
+# The owner's on-demand buy-candidates runs from chat (owner decision 2026-12-06): their picks
+# are recorded and their outcomes measured, but the scoreboard and the kill criterion leave
+# them out. Runs the owner starts when the market looks good would bias the fixed sample.
+ON_DEMAND_BUY_JOB = "buy-candidates-chat"
+
 
 def price_at(
     conn: psycopg.Connection, ticker: str, when: dt.datetime

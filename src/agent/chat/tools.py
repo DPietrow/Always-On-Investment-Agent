@@ -157,7 +157,8 @@ def pick_performance(ctx: ToolContext, ticker: str) -> list[dict]:
     return _run(
         ctx,
         """
-        SELECT r.rec_id, r.kind, r.posted_at, r.price_at_post, p.close AS latest_close,
+        SELECT r.rec_id, r.kind, ru.job_name AS source_run, r.posted_at, r.price_at_post,
+               p.close AS latest_close,
                p.date AS latest_date,
                round((p.close / NULLIF(r.price_at_post, 0) - 1)::numeric, 4) AS return
         FROM agent.recommendations r

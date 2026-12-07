@@ -234,22 +234,109 @@ def _cash_check(rt: Runtime, ctx: JobContext) -> None:
     rt.outbox().post("daily_report", contributions.cash_arrived_message(period, lines, names))
 
 
-def _buy_candidates(rt: Runtime, ctx: JobContext) -> None:
+def _buy_candidates(rt: Runtime, ctx: JobContext, on_demand: bool = False) -> None:
+    from agent.generate.ledger import ON_DEMAND_BUY_JOB
     from agent.generate.report_job import ReportDeps, run_report
     from agent.inbox.embed import Embedder
     from agent.llm import AnthropicLLM, LLMClient
 
-    llm = LLMClient(AnthropicLLM(), "buy-candidates", False, rt.cfg.llm.monthly_budget_usd)
+    job = ON_DEMAND_BUY_JOB if on_demand else "buy-candidates"
+    llm = LLMClient(AnthropicLLM(), job, False, rt.cfg.llm.monthly_budget_usd)
     deps = ReportDeps(
         rt.cfg,
-        Embedder(),
+        rt.extra.get("embedder") or Embedder(),
         llm,
         rt.outbox(),
         scores_dsn=rt.dsn("evaluator"),
         l2=_layer2(rt),
         reranker=_reranker(rt),
     )
-    ctx.extra["run_id"] = run_report(ctx, deps, kind="buy-candidates")
+    if on_demand:  # tracked but not scored; posted in #chat where the owner asked
+        ctx.extra["run_id"] = run_report(
+            ctx, deps, kind="buy-candidates", job_name=ON_DEMAND_BUY_JOB, channel="chat"
+        )
+    else:
+        ctx.extra["run_id"] = run_report(ctx, deps, kind="buy-candidates")
+
+
+ON_DEMAND_PER_DAY = 2  # owner decision 2026-12-06
+ON_DEMAND_DEFAULT_S = 180.0
+
+
+def on_demand_estimate(conn: psycopg.Connection) -> float:
+    """Median duration of recent buy-candidates runs (scheduled or on demand), for the chat's
+    "working on it" message."""
+    row = conn.execute(
+        "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM"
+        " finished_at - started_at)) FROM (SELECT started_at, finished_at FROM agent.job_runs"
+        " WHERE job_name IN ('buy-candidates', 'buy-candidates-chat') AND status = 'success'"
+        " ORDER BY job_run_id DESC LIMIT 10) recent"
+    ).fetchone()
+    return float(row[0]) if row and row[0] is not None else ON_DEMAND_DEFAULT_S
+
+
+def on_demand_buy_candidates(
+    rt: Runtime, handler: Callable[[JobContext], object] | None = None
+) -> dict:
+    """The owner's "buy candidates now" from chat: at most ON_DEMAND_PER_DAY runs a day (ET),
+    one at a time. Returns a summary for the chat model; the report itself is posted in #chat
+    with a thread. ``handler``: tests swap in a fake run."""
+    from agent.clock import at_et
+    from agent.generate.ledger import ON_DEMAND_BUY_JOB
+
+    with psycopg.connect(rt.dsn("agent_reader")) as conn:
+        used = conn.execute(
+            "SELECT count(*) FROM agent.job_runs WHERE job_name = %s AND status <> 'skipped'"
+            " AND started_at >= %s",
+            (ON_DEMAND_BUY_JOB, at_et(rt.clock.today(), 0)),
+        ).fetchone()[0]
+        if used >= ON_DEMAND_PER_DAY:
+            return {
+                "status": "daily limit reached",
+                "limit_per_day": ON_DEMAND_PER_DAY,
+                "used_today": used,
+                "next": "the limit resets at midnight ET; the scheduled run is the evening "
+                "before each contribution date",
+            }
+        conn.commit()
+        ctx = JobContext(conn, rt.clock, "live")
+        fn = handler or (lambda c: _buy_candidates(rt, c, on_demand=True))
+        result = run_job(ON_DEMAND_BUY_JOB, ctx, {ON_DEMAND_BUY_JOB: fn})
+        if result.status == "skipped":
+            return {"status": "a run is already in progress; wait for it to post"}
+        if result.status != "success":
+            return {"status": "failed", "error": result.error}
+        run_id = ctx.extra.get("run_id")
+        picks = conn.execute(
+            "SELECT ticker, kind, confidence FROM agent.recommendations WHERE run_id = %s"
+            " AND kind IN ('pick', 'watch') ORDER BY kind, rec_id",
+            (run_id,),
+        ).fetchall()
+        conn.rollback()
+    return {
+        "status": "posted in #chat (with a thread for questions)",
+        "run_id": run_id,
+        "items": [{"ticker": t, "kind": k, "confidence": c} for t, k, c in picks],
+        "runs_left_today": ON_DEMAND_PER_DAY - used - 1,
+        "note": "on-demand picks are tracked but not counted in the scoreboard",
+    }
+
+
+class OnDemandBuyCandidates:
+    """The bot's buy-candidates runner: callable, plus ``estimate()`` in seconds."""
+
+    def __init__(self, rt: Runtime) -> None:
+        self.rt = rt
+
+    def estimate(self) -> float:
+        try:
+            with psycopg.connect(self.rt.dsn("agent_reader"), connect_timeout=5) as conn:
+                return on_demand_estimate(conn)
+        except psycopg.Error:
+            return ON_DEMAND_DEFAULT_S
+
+    def __call__(self) -> dict:
+        return on_demand_buy_candidates(self.rt)
 
 
 def _judge_weekly(rt: Runtime, ctx: JobContext) -> None:

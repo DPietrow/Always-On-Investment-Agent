@@ -87,3 +87,30 @@ def test_l1_pass_rate_and_exit_status(migrated_dsn):
         assert (st.llm_n, st.control_n) == (32, 32) and st.sample_reached
         assert st.llm_beats_control is False  # kill criterion: simplify to rules + summaries
         c.rollback()
+
+
+@pytest.mark.db
+def test_on_demand_picks_are_left_out_of_the_kill_criterion(migrated_dsn):
+    from agent.generate.ledger import ON_DEMAND_BUY_JOB
+
+    now = at_et(dt.date(2026, 9, 1), 12)
+    with psycopg.connect(migrated_dsn) as c:
+        c.execute("TRUNCATE agent.runs CASCADE")
+        for job in ("buy-candidates", ON_DEMAND_BUY_JOB):
+            rid = c.execute(
+                "INSERT INTO agent.runs (job_name, run_date, mode, created_at) VALUES"
+                " (%s, '2026-05-01', 'live', %s) RETURNING run_id",
+                (job, now),
+            ).fetchone()[0]
+            rec = c.execute(
+                "INSERT INTO agent.recommendations (run_id, ticker, kind, posted_at)"
+                " VALUES (%s, 'T', 'pick', %s) RETURNING rec_id",
+                (rid, now),
+            ).fetchone()[0]
+            c.execute(
+                "INSERT INTO agent.outcomes (rec_id, horizon, benchmark, excess, measured_at)"
+                " VALUES (%s, '3m', 'SPY', 0.05, %s)",
+                (rec, now),
+            )
+        assert golive.exit_status(c).llm_n == 1  # only the scheduled run's pick
+        c.rollback()

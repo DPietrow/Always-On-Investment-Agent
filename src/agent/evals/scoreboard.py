@@ -18,6 +18,7 @@ import psycopg
 
 from agent.clock import ET
 from agent.evals.outcomes import add_months, total_return
+from agent.generate.ledger import ON_DEMAND_BUY_JOB
 
 DISAGREE_ALERT = 0.70  # agreement below this, with enough labels, flags the rubric
 MIN_LABELS = 10
@@ -87,9 +88,10 @@ def _rec_excess(conn, kinds: tuple[str, ...], start, end, horizon: str) -> list[
         float(x)
         for (x,) in conn.execute(
             """SELECT o.excess FROM agent.outcomes o JOIN agent.recommendations r USING (rec_id)
+           JOIN agent.runs u ON u.run_id = r.run_id
            WHERE o.benchmark = 'SPY' AND o.horizon = %s AND r.kind = ANY(%s)
-             AND r.posted_at >= %s AND r.posted_at < %s""",
-            (horizon, list(kinds), start, end),
+             AND r.posted_at >= %s AND r.posted_at < %s AND u.job_name <> %s""",
+            (horizon, list(kinds), start, end, ON_DEMAND_BUY_JOB),
         ).fetchall()
     ]
 

@@ -126,14 +126,17 @@ class ExitStatus:
 
 
 def exit_status(conn: psycopg.Connection, horizon: str = "3m") -> ExitStatus:
+    """On-demand chat runs (ON_DEMAND_BUY_JOB) don't count toward the sample."""
+    from agent.generate.ledger import ON_DEMAND_BUY_JOB
+
     def arm(kinds):
         return conn.execute(
             """SELECT count(*), avg(o.excess) FROM agent.outcomes o
                JOIN agent.recommendations r USING (rec_id)
                JOIN agent.runs u ON u.run_id = r.run_id
                WHERE o.benchmark = 'SPY' AND o.horizon = %s AND r.kind = ANY(%s)
-                 AND u.mode = 'live'""",
-            (horizon, kinds),
+                 AND u.mode = 'live' AND u.job_name <> %s""",
+            (horizon, kinds, ON_DEMAND_BUY_JOB),
         ).fetchone()
 
     (ln, lm), (cn, cm) = arm(["pick", "watch"]), arm(["control"])

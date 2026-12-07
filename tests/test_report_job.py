@@ -58,7 +58,8 @@ def conn(migrated_dsn):
         c.execute(
             "TRUNCATE text.documents, agent.runs, agent.packets, agent.verifier_scores CASCADE"
         )
-        c.execute("DELETE FROM agent.job_runs WHERE job_name = 'report'")
+        c.execute("DELETE FROM agent.job_runs WHERE job_name IN ('report', 'buy-candidates-chat')")
+        c.execute("TRUNCATE agent.messages CASCADE")
         c.commit()
         yield c
 
@@ -276,3 +277,29 @@ def test_layer2_failure_keeps_the_report(conn):
     assert _run(conn, SimClock(at_et(DAY, 8, 30)), deps).status == "success"
     assert any(ch == "daily_report" for ch, _ in deps.outbox.posts)
     assert "Layer 2 scoring" in [t for ch, t in deps.outbox.posts if ch == "log"][-1]
+
+
+def test_on_demand_buy_candidates_post_in_chat_tagged(conn):
+    """Owner decision 2026-12-06: the chat's on-demand run posts in #chat with a thread and is
+    stored as buy-candidates-chat (tracked, not scored)."""
+    from agent.generate.ledger import ON_DEMAND_BUY_JOB
+
+    deps = _deps()
+    ctx = JobContext(conn, SimClock(at_et(DAY, 21)), "simulated")
+    result = run_job(
+        ON_DEMAND_BUY_JOB,
+        ctx,
+        {
+            ON_DEMAND_BUY_JOB: lambda c: run_report(
+                c, deps, kind="buy-candidates", job_name=ON_DEMAND_BUY_JOB, channel="chat"
+            )
+        },
+    )
+    assert result.status == "success"
+    assert {ch for ch, _ in deps.outbox.posts} == {"chat"}
+    assert "Buy candidates (on demand)" in deps.outbox.threads[0][1]
+    assert conn.execute("SELECT job_name, model FROM agent.runs").fetchone() == (
+        ON_DEMAND_BUY_JOB,
+        "claude-opus-5-5",
+    )
+    assert conn.execute("SELECT channel_id FROM agent.messages").fetchone() == ("chat",)

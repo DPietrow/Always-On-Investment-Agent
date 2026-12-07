@@ -101,3 +101,28 @@ def test_rubric_alert_below_threshold():
     c = sb.Calibration(12, 7, 3, 2)
     assert c.needs_rubric_review
     assert "Only you edit" in sb.render("2026-03", c, [], None, "1m")
+
+
+def test_on_demand_picks_are_tracked_not_scored(conn, migrated_dsn):
+    from agent.generate.ledger import ON_DEMAND_BUY_JOB
+
+    at = at_et(dt.date(2026, 3, 20), 21)
+    with psycopg.connect(migrated_dsn) as c:
+        rid = c.execute(
+            "INSERT INTO agent.runs (job_name, run_date, mode, created_at)"
+            " VALUES (%s, %s, 'live', %s) RETURNING run_id",
+            (ON_DEMAND_BUY_JOB, at.date(), at),
+        ).fetchone()[0]
+        rec = c.execute(
+            "INSERT INTO agent.recommendations (run_id, ticker, kind, posted_at)"
+            " VALUES (%s, 'X', 'pick', %s) RETURNING rec_id",
+            (rid, at),
+        ).fetchone()[0]
+        c.execute(
+            "INSERT INTO agent.outcomes (rec_id, horizon, benchmark, ticker_return,"
+            " benchmark_return, excess, measured_at) VALUES (%s, '1m', 'SPY', 0, 0, 0.5, %s)",
+            (rec, NOW),
+        )
+        c.commit()
+    arms, _ = sb.scoreboard(conn, "taxable", MAR, APR, NOW)
+    assert {a.name: a for a in arms}["LLM recommendations"].n == 10  # unchanged
