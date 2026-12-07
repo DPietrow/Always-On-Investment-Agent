@@ -134,9 +134,18 @@ def _needs_owner(conn) -> list[str]:
     props = conn.execute(
         "SELECT count(*) FROM agent.change_proposals WHERE status = 'proposed'"
     ).fetchone()[0]
+    try:
+        with conn.transaction():
+            watch = conn.execute(
+                "SELECT count(*) FROM agent.watchlist_changes WHERE status = 'proposed'"
+            ).fetchone()[0]
+    except psycopg.Error:  # a login without access to the watchlist table
+        watch = 0
     out = []
     if mem:
         out.append(f"- {mem} memory proposal(s) waiting for ✅ or ❌")
+    if watch:
+        out.append(f"- {watch} watchlist change(s) waiting for ✅ or ❌")
     if props:
         out.append(f"- {props} change proposal(s) in #proposals")
     return out

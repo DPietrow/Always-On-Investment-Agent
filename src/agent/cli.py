@@ -871,6 +871,7 @@ def _cmd_bot(args: argparse.Namespace) -> int:
             tools_dsn=db.role_dsn("chat_reader", "live", cfg),
             fetcher=live_fetcher(cfg, db.role_dsn("ingest_writer", "live", cfg), embedder),
             buyer=_on_demand_buyer(embedder),
+            watchlist_seed=list(cfg.universe.watchlist),
         )
 
     run_bot(cfg, factory, once=args.once)

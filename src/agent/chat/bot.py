@@ -4,6 +4,7 @@ thin discord.py gateway adapter.
 * Owner-only: every message or reaction from another user id is ignored (and not stored).
 * Every owner and bot message is stored in ``agent.messages``; a report thread maps to its run.
 * ✅ from the owner on a memory proposal confirms it; 👍/👎 on a report records a label.
+* ✅ / ❌ on a [watch #N] message confirms or cancels a watchlist change.
 * Reconnect catch-up: owner messages after the last stored id are fetched and answered once.
 """
 
@@ -17,6 +18,7 @@ from pathlib import Path
 
 import psycopg
 
+from agent import watchlist
 from agent.chat import memory
 from agent.chat.agent import Reply, respond
 from agent.chat.progress import Progress
@@ -70,6 +72,7 @@ class BotCore:
         tools_dsn: str | None = None,
         fetcher=None,
         buyer=None,
+        watchlist_seed: list[str] | None = None,
     ) -> None:
         self.owner_id, self.reader_dsn, self.llm, self.clock = owner_id, reader_dsn, llm, clock
         self.send, self.embedder = send, embedder
@@ -88,6 +91,8 @@ class BotCore:
         self.fetcher = fetcher
         # on-demand buy candidates from chat (runner.OnDemandBuyCandidates; 2 a day)
         self.buyer = buyer
+        # the config watchlist; holdings and confirmed owner changes are added from the DB
+        self.watchlist_seed = list(watchlist_seed or [])
 
     # -- storage ---------------------------------------------------------------------------
 
@@ -181,6 +186,7 @@ class BotCore:
                     fetcher=self.fetcher,
                     progress=progress,
                     buyer=self.buyer,
+                    watchlist_seed=self.watchlist_seed,
                 )
             except Exception as e:
                 progress.finish()
@@ -198,9 +204,11 @@ class BotCore:
                 conn.commit()
                 return Reply(f"error: {type(e).__name__}")
             progress.finish()  # no "working on it" after the answer
-            extras = [memory.retire_message(i, c) for i, c in reply.retirements] + [
-                memory.proposal_message(i, p) for i, p in reply.proposals
-            ]
+            extras = (
+                [memory.retire_message(i, c) for i, c in reply.retirements]
+                + [memory.proposal_message(i, p) for i, p in reply.proposals]
+                + [text for _, text in reply.watch]
+            )
             if len(extras) == 1:  # one proposal: part of the answer (one message to ✅)
                 merged = reply.text.rstrip() + "\n\n" + extras[0]
                 self._say(
@@ -278,7 +286,17 @@ class BotCore:
             item = memory.item_from_message(body)
             retire_id = memory.retire_from_message(body)
             proposal = gate.proposal_from_message(body)
-            if r.emoji == CONFIRM and proposal is not None:
+            change = watchlist.change_from_message(body)
+            if r.emoji in (CONFIRM, DECLINE) and change is not None:
+                ok = (watchlist.confirm if r.emoji == CONFIRM else watchlist.decline)(
+                    conn, change, self.clock.now()
+                )
+                if ok:  # already decided (a replay, a second reaction): nothing to say
+                    text = watchlist.ack(conn, change, r.emoji == CONFIRM)
+                    if text:
+                        self._reply_to(conn, r.message_id, text)
+                    result = "watch confirmed" if r.emoji == CONFIRM else "watch cancelled"
+            elif r.emoji == CONFIRM and proposal is not None:
                 pub = (
                     gate.publisher(self.gate_repo, self._proposal_text, self.notify)
                     if self.publish
@@ -350,7 +368,11 @@ class BotCore:
 
 
 def _tag(text: str) -> str:
-    m = memory.MEMORY_TAG.search(text) or memory.RETIRE_TAG.search(text)
+    m = (
+        memory.MEMORY_TAG.search(text)
+        or memory.RETIRE_TAG.search(text)
+        or watchlist.WATCH_TAG.search(text)
+    )
     return m[0] if m else ""
 
 

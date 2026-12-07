@@ -57,6 +57,7 @@ AGENT = [
     "agent.trade_claims",
     "agent.shadow_outcomes",
     "agent.llm_spend",
+    "agent.watchlist_changes",
 ]
 ALL_TABLES = ["raw.documents", *CORE, *TEXT, *AGENT]
 
@@ -74,6 +75,7 @@ EXPECTED: dict[str, dict[str, set[str]]] = {
         **{t: RIU for t in CORE if "broker" not in t},
         **{t: RIUD for t in TEXT},
         "agent.signals": RIU,
+        "agent.watchlist_changes": R,  # follows the owner's watchlist (migration 0026)
         **JOB_LOG,
     },
     "broker_sync": {
@@ -98,6 +100,7 @@ EXPECTED: dict[str, dict[str, set[str]]] = {
         "agent.away_periods": RI,
         "agent.packets": RI,
         "agent.trade_claims": RI,  # + UPDATE (status, resolved_at) only: see below
+        "agent.watchlist_changes": R,  # writes only through the 0026 functions (✅ / ❌)
         **JOB_LOG,
     },
     "evaluator": {

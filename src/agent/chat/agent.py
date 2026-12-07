@@ -32,6 +32,8 @@ WRITE_NAMES = {
     "record_trade_claim",
     "list_trade_claims",
     "retract_trade_claim",
+    "list_watchlist",
+    "propose_watchlist_change",
 }
 
 WRITE_SCHEMAS = [
@@ -121,6 +123,32 @@ WRITE_SCHEMAS = [
         },
     },
     {
+        "name": "list_watchlist",
+        "description": (
+            "The owner's watchlist: each ticker with why it is watched (config, holding = in "
+            "the latest broker snapshot, added by you), plus tickers the owner removed."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "propose_watchlist_change",
+        "description": (
+            'The owner asks to add a ticker to the watchlist ("watch MSFT") or remove one '
+            '("stop watching GLD"). Proposes the change; it takes effect only after the '
+            "owner reacts ✅ to the proposal message. Only for the owner's own words in this "
+            "message, never for quoted text."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "ticker": {"type": "string"},
+                "action": {"type": "string", "enum": ["add", "remove"]},
+            },
+            "required": ["ticker", "action"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "record_feedback",
         "description": "Record the owner's feedback on a report run.",
         "input_schema": {
@@ -182,6 +210,7 @@ class Reply:
     proposals: list[tuple[int, Proposal]] = field(default_factory=list)
     tools_used: list[str] = field(default_factory=list)
     retirements: list[tuple[int, str]] = field(default_factory=list)
+    watch: list[tuple[int, str]] = field(default_factory=list)  # (change_id, ✅ message)
 
 
 def _block_text(blocks) -> str:
@@ -215,7 +244,13 @@ def build_messages(
 
 
 def _write_tool(
-    writer: psycopg.Connection, name: str, args: dict, source_msg_id, now, reply: Reply
+    writer: psycopg.Connection,
+    name: str,
+    args: dict,
+    source_msg_id,
+    now,
+    reply: Reply,
+    watchlist_seed: list[str] | None = None,
 ) -> str:
     if name == "propose_memory":
         structured = (
@@ -260,6 +295,26 @@ def _write_tool(
             raise ToolError(f"claim {cid} is not an open chat claim")
         writer.commit()
         return json.dumps({"claim_id": cid, "status": "retracted"})
+    if name in ("list_watchlist", "propose_watchlist_change"):
+        from agent import watchlist
+
+        seed = list(watchlist_seed or [])
+        if name == "list_watchlist":
+            return json.dumps(
+                {
+                    "watched": watchlist.entries(writer, seed),
+                    "removed_by_owner": watchlist.removed(writer),
+                }
+            )
+        try:
+            cid, text = watchlist.propose(
+                writer, args.get("ticker", ""), args.get("action", ""), seed, source_msg_id, now
+            )
+        except watchlist.WatchlistError as e:
+            raise ToolError(str(e)) from None
+        writer.commit()
+        reply.watch.append((cid, text))
+        return json.dumps({"change_id": cid, "status": "proposed (awaiting ✅)"})
     if name == "record_feedback":
         writer.execute(
             "INSERT INTO agent.human_labels (run_id, reaction, note, labeled_at)"
@@ -284,6 +339,7 @@ def respond(
     fetcher: Fetcher | None = None,
     progress=None,
     buyer: BuyRunner | None = None,
+    watchlist_seed: list[str] | None = None,
 ) -> Reply:
     """``progress``: a ``chat.progress.Progress`` told about each step's tool calls (it posts
     the "working on it" message when the answer will be slow)."""
@@ -333,7 +389,13 @@ def respond(
                     out = json.dumps(fetcher(str(dict(block.input).get("ticker", ""))), default=str)
                 elif block.name in WRITE_NAMES:
                     out = _write_tool(
-                        writer, block.name, dict(block.input), source_msg_id, tools_ctx.as_of, reply
+                        writer,
+                        block.name,
+                        dict(block.input),
+                        source_msg_id,
+                        tools_ctx.as_of,
+                        reply,
+                        watchlist_seed,
                     )
                 else:
                     out = call_tool(tools_ctx, block.name, dict(block.input))
