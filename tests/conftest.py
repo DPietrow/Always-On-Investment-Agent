@@ -36,8 +36,8 @@ def reader_dsn(migrated_dsn: str) -> str:
 
     if os.environ.get("AGENT_TEST_DSN"):  # CI: throwaway container, CI-only password
         with psycopg.connect(migrated_dsn, autocommit=True) as c:
-            c.execute("ALTER ROLE agent_reader WITH PASSWORD 'ci-only-reader'")
-        return make_conninfo(migrated_dsn, user="agent_reader", password="ci-only-reader")
+            c.execute("ALTER ROLE agent_reader WITH PASSWORD 'ci-only-agent_reader'")
+        return make_conninfo(migrated_dsn, user="agent_reader", password="ci-only-agent_reader")
     return make_conninfo(db.role_dsn("agent_reader", "test"), dbname=db.dbname_of(migrated_dsn))
 
 
@@ -50,8 +50,8 @@ def chat_dsn(migrated_dsn: str) -> str:
 
     if os.environ.get("AGENT_TEST_DSN"):  # CI: throwaway container, CI-only password
         with psycopg.connect(migrated_dsn, autocommit=True) as c:
-            c.execute("ALTER ROLE chat_reader WITH PASSWORD 'ci-only-chat'")
-        return make_conninfo(migrated_dsn, user="chat_reader", password="ci-only-chat")
+            c.execute("ALTER ROLE chat_reader WITH PASSWORD 'ci-only-chat_reader'")
+        return make_conninfo(migrated_dsn, user="chat_reader", password="ci-only-chat_reader")
     return make_conninfo(db.role_dsn("chat_reader", "test"), dbname=db.dbname_of(migrated_dsn))
 
 
