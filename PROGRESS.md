@@ -438,3 +438,9 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - ruff clean; full suite 827 passed.
 - Owner approved: build/phase-8 pushed and merged into main (7a74f4d, pushed). Bot restarted through the \InvestmentAgent\bot scheduled task (22:27 ET) on the new code: chat prompt v5, fetch_company_documents, slow-answer acknowledgements. No errors in logs/bot.log.
 - Owner request: dates in Discord read "December 7th, 2026" instead of 2026-12-07. One conversion where text leaves for Discord (outbox sanitize, split_messages before measuring the 2000-char limit, report thread names), so report titles, report text and source lines, chat answers and alerts all match. Timestamps (2026-10-30T16:31) and invalid dates are left alone; agent.messages keeps ISO dates (what the model reads back). Away note and welcome-back digest gained a comma after the weekday. 6 tests updated to the new format, new test_dates_read_as_words; full suite 828 passed. Bot restarted 22:51 ET on this code.
+- Owner request: on-demand buy candidates from chat. Owner decisions: picks tracked but not scored; max 2 a day.
+  - Chat tool run_buy_candidates (chat prompt v6) -> runner.on_demand_buy_candidates: the same Opus buy-candidates run, logged as job/run `buy-candidates-chat`, posted in #chat with a thread ("Buy candidates (on demand) ..."), 2 per ET day (failed runs count; skipped don't), one at a time.
+  - Picks go to agent.recommendations and outcomes are measured. The scoreboard (_rec_excess) and the kill criterion (golive.exit_status) exclude ON_DEMAND_BUY_JOB. pick_performance shows source_run.
+  - The acknowledgement says it's running and gives the median of past buy-candidates run times (default 180 s).
+  - Outbox post_report takes a channel; run_report takes job_name/channel.
+  - Full suite 834 passed. Not run live: it would post to the real #chat and spend Opus; the owner can try it.

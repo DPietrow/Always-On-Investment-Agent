@@ -68,6 +68,7 @@ class BotCore:
         reranker=None,
         tools_dsn: str | None = None,
         fetcher=None,
+        buyer=None,
     ) -> None:
         self.owner_id, self.reader_dsn, self.llm, self.clock = owner_id, reader_dsn, llm, clock
         self.send, self.embedder = send, embedder
@@ -84,6 +85,8 @@ class BotCore:
         self.tools_dsn = tools_dsn or reader_dsn
         # on-demand transcripts/filings for chat (agent.inbox.ondemand; its own ingest login)
         self.fetcher = fetcher
+        # on-demand buy candidates from chat (runner.OnDemandBuyCandidates; 2 a day)
+        self.buyer = buyer
 
     # -- storage ---------------------------------------------------------------------------
 
@@ -163,6 +166,7 @@ class BotCore:
             progress = Progress(
                 lambda text: self.send(where, sanitize(text)),
                 getattr(self.fetcher, "estimate", None),
+                getattr(self.buyer, "estimate", None),
             ).start()
             try:
                 reply = respond(
@@ -175,6 +179,7 @@ class BotCore:
                     thread_report=report,
                     fetcher=self.fetcher,
                     progress=progress,
+                    buyer=self.buyer,
                 )
             except Exception as e:
                 progress.finish()

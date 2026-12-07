@@ -84,3 +84,28 @@ def test_recover_runs_missed_jobs_and_posts_digest(rt, monkeypatch):
             ).fetchone()[0]
             == 2
         )
+
+
+def test_on_demand_buy_candidates_capped_per_day(rt):
+    from agent.generate.ledger import ON_DEMAND_BUY_JOB
+
+    r = rt(at_et(FRI, 21))
+    ran = []
+
+    def handler(ctx):
+        ran.append(1)
+        ctx.extra["run_id"] = None
+
+    assert runner.on_demand_buy_candidates(r, handler)["runs_left_today"] == 1
+    assert runner.on_demand_buy_candidates(r, handler)["runs_left_today"] == 0
+    third = runner.on_demand_buy_candidates(r, handler)
+    assert third["status"] == "daily limit reached" and len(ran) == 2
+    # the next day (ET) starts over
+    assert runner.on_demand_buy_candidates(rt(at_et(SAT, 9)), handler)["runs_left_today"] == 1
+    with psycopg.connect(rt.owner) as c:
+        assert (
+            c.execute(
+                "SELECT count(*) FROM agent.job_runs WHERE job_name = %s", (ON_DEMAND_BUY_JOB,)
+            ).fetchone()[0]
+            == 3
+        )

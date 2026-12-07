@@ -163,3 +163,34 @@ def test_chat_tool_dispatches_to_fetcher(migrated_dsn, reader_dsn, chat_dsn):
         model = Recording(text("ok"))
         respond(LLMClient(model, "chat", True, 45.0), ctx, writer, [], "hi")
         assert FETCH_NAME not in model.tools
+
+
+@pytest.mark.db
+def test_buy_candidates_tool_offered_only_with_a_runner(migrated_dsn, reader_dsn, chat_dsn):
+    from agent.chat.agent import BUY_NAME, respond
+    from agent.chat.tools import ToolContext
+    from agent.llm import LLMClient
+    from tests.test_chat_agent import AS_OF, Scripted, text, tool
+
+    class Recording(Scripted):
+        def converse(self, prompt, messages, tools, max_tokens=4000):
+            self.tools = [t["name"] for t in tools]
+            return super().converse(prompt, messages, tools, max_tokens)
+
+    calls = []
+
+    def buyer():
+        calls.append(1)
+        return {"status": "posted in #chat", "items": [{"ticker": "EXM", "kind": "pick"}]}
+
+    with psycopg.connect(reader_dsn) as writer:
+        ctx = ToolContext(chat_dsn, AS_OF)
+        model = Recording(tool(BUY_NAME, {}), text("Posted: one pick, EXM."))
+        reply = respond(
+            LLMClient(model, "chat", True, 45.0), ctx, writer, [], "buy candidates now", buyer=buyer
+        )
+        assert calls == [1] and reply.text == "Posted: one pick, EXM."
+        assert BUY_NAME in model.tools
+        model = Recording(text("ok"))
+        respond(LLMClient(model, "chat", True, 45.0), ctx, writer, [], "hi")
+        assert BUY_NAME not in model.tools

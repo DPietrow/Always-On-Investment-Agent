@@ -20,7 +20,7 @@ import psycopg
 from agent.clock import at_et
 from agent.evals import verifier_l1 as l1
 from agent.evals.verifier_l1 import Check
-from agent.generate.ledger import record_control, record_recommendations
+from agent.generate.ledger import ON_DEMAND_BUY_JOB, record_control, record_recommendations
 from agent.generate.packet import Packet, build_packet, store_packet
 from agent.generate.report import GeneratorError, Report, generate, render
 from agent.jobs import JobContext
@@ -75,11 +75,11 @@ def wait_for_newsletter(ctx: JobContext, deps: ReportDeps) -> bool:
         ctx.clock.sleep(min(POLL_MINUTES * 60, (deadline - ctx.clock.now()).total_seconds()))
 
 
-def _post_with_retry(ctx, deps, parts, thread_name):
+def _post_with_retry(ctx, deps, parts, thread_name, channel="daily_report"):
     last = None
     for attempt in range(POST_ATTEMPTS):
         try:
-            return deps.outbox.post_report(parts, thread_name)
+            return deps.outbox.post_report(parts, thread_name, channel)
         except OutboxError as e:
             last = e
             ctx.clock.sleep(30 * (attempt + 1))
@@ -89,10 +89,21 @@ def _post_with_retry(ctx, deps, parts, thread_name):
 BUY_MODEL = "claude-opus-5-5"
 
 
-def run_report(ctx: JobContext, deps: ReportDeps, kind: str = "report") -> int | None:
+def run_report(
+    ctx: JobContext,
+    deps: ReportDeps,
+    kind: str = "report",
+    *,
+    job_name: str | None = None,
+    channel: str = "daily_report",
+) -> int | None:
     """Handler body for job ``report`` (returns the run_id; None when folded) and, with
     ``kind="buy-candidates"``, the deeper Opus run the evening before a contribution date
-    (P6.5): no newsletter wait, no fold, picks allowed, posted for discussion."""
+    (P6.5): no newsletter wait, no fold, picks allowed, posted for discussion.
+
+    ``job_name``/``channel``: the owner's on-demand run from chat is stored as
+    ``buy-candidates-chat`` (tracked, but left out of the scoreboard and the kill criterion)
+    and posted in #chat."""
     buy = kind == "buy-candidates"
     conn, clock = ctx.conn, ctx.clock
     day = clock.today()
@@ -153,7 +164,7 @@ def run_report(ctx: JobContext, deps: ReportDeps, kind: str = "report") -> int |
                packet_hash, report_text, tokens_in, tokens_out, cost_usd, created_at)
            VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, NULL, %s, %s) RETURNING run_id""",
         (
-            kind,
+            job_name or kind,
             day,
             ctx.mode,
             prompt.version,
@@ -174,7 +185,9 @@ def run_report(ctx: JobContext, deps: ReportDeps, kind: str = "report") -> int |
     try:
         tag = "[SIM] " if ctx.mode == "simulated" else ""
         title = "Buy candidates" if buy else "Report"
-        posted = _post_with_retry(ctx, deps, parts, f"{tag}{title} {day} · run {run_id}")
+        if job_name == ON_DEMAND_BUY_JOB:
+            title = "Buy candidates (on demand)"
+        posted = _post_with_retry(ctx, deps, parts, f"{tag}{title} {day} · run {run_id}", channel)
     except OutboxError as e:
         _log(
             deps,
@@ -191,7 +204,7 @@ def run_report(ctx: JobContext, deps: ReportDeps, kind: str = "report") -> int |
         " sent_at) VALUES (%s, %s, %s, %s, 'agent', %s, %s) ON CONFLICT (discord_id) DO NOTHING",
         (
             posted.message_ids[0],
-            channels.daily_report if channels else "daily_report",
+            getattr(channels, channel) if channels else channel,
             posted.thread_id,
             run_id,
             parts[0],

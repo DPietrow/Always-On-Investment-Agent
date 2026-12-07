@@ -72,7 +72,9 @@ class PostResult:
 class Outbox(Protocol):
     def post(self, channel: Channel, text: str) -> str: ...
 
-    def post_report(self, parts: list[str], thread_name: str) -> PostResult: ...
+    def post_report(
+        self, parts: list[str], thread_name: str, channel: Channel = "daily_report"
+    ) -> PostResult: ...
 
 
 class DiscordOutbox:
@@ -104,8 +106,10 @@ class DiscordOutbox:
         )
         return msg["id"]
 
-    def post_report(self, parts: list[str], thread_name: str) -> PostResult:
-        cid = self.channels.daily_report
+    def post_report(
+        self, parts: list[str], thread_name: str, channel: Channel = "daily_report"
+    ) -> PostResult:
+        cid = getattr(self.channels, channel)
         clean = [sanitize(p) for p in parts]  # validate everything before posting anything
         ids = []
         for p in clean:
@@ -143,12 +147,14 @@ class FakeDiscord:
         self.posts.append((channel, sanitize(text)))
         return self._id()
 
-    def post_report(self, parts: list[str], thread_name: str) -> PostResult:
+    def post_report(
+        self, parts: list[str], thread_name: str, channel: Channel = "daily_report"
+    ) -> PostResult:
         clean = [sanitize(p) for p in parts]
         self._maybe_fail()
         ids = []
         for p in clean:
-            self.posts.append(("daily_report", p))
+            self.posts.append((channel, p))
             ids.append(self._id())
         tid = self._id()
         self.threads.append((ids[0], humanize_dates(thread_name)))

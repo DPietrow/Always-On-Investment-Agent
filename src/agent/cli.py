@@ -846,6 +846,13 @@ def _cmd_bot(args: argparse.Namespace) -> int:
 
     rerank_llm = LLMClient(AnthropicLLM(), "rerank", False, cfg.llm.monthly_budget_usd)
 
+    def _on_demand_buyer(embedder):
+        from agent.runner import OnDemandBuyCandidates, live_runtime
+
+        rt = live_runtime()
+        rt.extra["embedder"] = embedder  # one Ollama client for the bot
+        return OnDemandBuyCandidates(rt)
+
     def factory(send):
         from agent.inbox.ondemand import live_fetcher
         from agent.notify import send_email
@@ -863,6 +870,7 @@ def _cmd_bot(args: argparse.Namespace) -> int:
             reranker=lambda query, hits, k: rerank(rerank_llm, query, hits, k),
             tools_dsn=db.role_dsn("chat_reader", "live", cfg),
             fetcher=live_fetcher(cfg, db.role_dsn("ingest_writer", "live", cfg), embedder),
+            buyer=_on_demand_buyer(embedder),
         )
 
     run_bot(cfg, factory, once=args.once)
