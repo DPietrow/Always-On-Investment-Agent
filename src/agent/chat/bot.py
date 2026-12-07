@@ -73,6 +73,7 @@ class BotCore:
         fetcher=None,
         buyer=None,
         watchlist_seed: list[str] | None = None,
+        quote=None,
     ) -> None:
         self.owner_id, self.reader_dsn, self.llm, self.clock = owner_id, reader_dsn, llm, clock
         self.send, self.embedder = send, embedder
@@ -93,6 +94,8 @@ class BotCore:
         self.buyer = buyer
         # the config watchlist; holdings and confirmed owner changes are added from the DB
         self.watchlist_seed = list(watchlist_seed or [])
+        # live quotes for chat answers only (agent.chat.quote; never stored, never in reports)
+        self.quote = quote
 
     # -- storage ---------------------------------------------------------------------------
 
@@ -168,7 +171,9 @@ class BotCore:
                     "SELECT report_text FROM agent.runs WHERE run_id = %s", (run_id,)
                 ).fetchone()
                 report = row[0] if row else None
-            ctx = ToolContext(self.tools_dsn, self.clock.now(), self.embedder, self.reranker)
+            ctx = ToolContext(
+                self.tools_dsn, self.clock.now(), self.embedder, self.reranker, self.quote
+            )
             progress = Progress(
                 lambda text: self.send(where, sanitize(text)),
                 getattr(self.fetcher, "estimate", None),
