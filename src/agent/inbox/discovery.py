@@ -1,8 +1,7 @@
 """The discovery universe: config tickers (benchmarks + watchlist) plus the top holdings of each
 tracked sector ETF from its latest N-PORT filing visible at ``as_of`` (point-in-time).
 
-Price, news and filings sources and the candidate screen use the expanded list; transcripts
-(roic.ai) stay on the watchlist.
+Price, news, filings and transcript sources and the candidate screen use the expanded list.
 """
 
 from __future__ import annotations

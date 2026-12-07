@@ -53,7 +53,8 @@ def _roic(cfg, clock, start, end):
     from agent.inbox.sources.roic import RATE, RoicTranscripts
 
     http = HttpClient("roic", rate=RATE, clock=_net_clock())
-    return RoicTranscripts(cfg.universe.watchlist, get_secret("roic"), http)
+    # live runs (no explicit window) cover the discovery universe; backfills stay exact
+    return RoicTranscripts(cfg.universe.watchlist, get_secret("roic"), http, expand=end is None)
 
 
 @factory("finnhub")

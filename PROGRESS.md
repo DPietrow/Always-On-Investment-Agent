@@ -418,3 +418,21 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
 - P8.4 done: Argus live on davidpietrow.com (website main 98025e5, Vercel deploy confirmed ~20 s after push; live bundle has the Argus section and repo link, no Athena). Pre-existing lint error fixed (unused horizon import).
 - Phase 8 exit checks now test the real state: environment live (P8.1) and repo public via an unauthenticated GitHub API request (P8.3); both PASS.
 - Website polish (owner-approved, website main dcc59b8, live): constellation and contact panel centered (sized to the page container), gaps between projects 80vh -> 35vh (page 12,200 -> ~9,450 px), brighter project and hero text, link-preview tags and a 1200x630 og-image, star favicon (replaced the Vite logo), prefers-reduced-motion support, stack lines for all five projects (from each repo's dependency files). Verified live: deploy ~20 s, centering at 953 px on 1920, no horizontal overflow, "Begin the journey" and star navigation land on target.
+
+## 2026-12-06 — Owner bug: GOOGL "full evaluation" had no transcript or filing text
+- Cause 1: roic.ai transcripts were fetched only for the 12 watchlist tickers (2 are companies). Cause 2: EDGAR live runs added the 115 discovery names but only from the 3-day incremental window, so names added on 2026-12-06 never got their latest 10-K/10-Q (GOOGL: 0 filings, XBRL facts only). Cause 3: chat prompt v4 didn't make an evaluation gather management commentary, so the bot answered from numbers and offered transcripts as a follow-up.
+- Owner chose both fixes:
+  - Nightly: roic covers the discovery universe, asking only tickers that are due (no transcript, or the newest is > 75 days old). EDGAR gives a ticker with no stored 10-K/10-Q a 400-day catch-up for the report forms only.
+  - Chat: new tool fetch_company_documents (agent.inbox.ondemand): one ticker's 2 latest transcripts + 400 days of 10-K/10-Q sections + XBRL facts, ingested as ingest_writer on its own connection, indexed, logged as job fetch-docs:<T>, 12 h cooldown, nightly watermarks untouched. Only offered when the bot has a fetcher.
+  - Chat prompt v5: an evaluation searches the transcript and MD&A first and fetches them if missing; no "want me to look that up?" for research it could do now. MAX_TURNS 6 -> 8.
+- Verified: ruff clean; full suite 817 passed. Live: fetch_company_documents("GOOGL") in 50 s stored the Q2+Q3 FY2026 call transcripts, the FY2025 10-K and three 2026 10-Qs (Items 1A, 2, 7), all indexed (3-36 chunks each); a repeat call returned from the cooldown with no network. chat_reader search "capex outlook" for GOOGL now returns the CFO's Q3 prepared remarks and the Q3 10-Q MD&A.
+- The first nightly run after this will catch up ~115 names (roic ~350 requests at 30/min ≈ 12 min; EDGAR 10-K/10-Q sections for each). The running bot needs a restart to load the tool and prompt v5.
+- Owner follow-up: a 50 s wait looks like a broken bot. Added (chat.progress):
+  - Discord typing indicator while the bot works.
+  - After the model's first step, the answer time is estimated (time so far + tool time + 2 more steps of the same length). If it's over 15 s, the bot posts one acknowledgement right away with the estimate, naming the download when it's fetching a company's documents.
+  - A 15 s fallback "still working" if the estimate was too low. One update if a download starts after the acknowledgement.
+  - Acknowledgements are posted but not stored in agent.messages, and nothing is posted after the answer.
+  - The fetch estimate comes from data: cooldown 1 s, company already stored 8 s, else the median of past first downloads (live: 49 s, from the GOOGL run).
+  - EDGAR no longer re-downloads filings already in raw.documents. Live: re-fetching AAPL took 1.9 s.
+  - New agent.clock.stopwatch() for durations (the no-direct-time rule stays).
+  - ruff clean; full suite 827 passed.

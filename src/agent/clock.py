@@ -87,3 +87,11 @@ def _require_aware(when: _dt.datetime) -> _dt.datetime:
 def at_et(day: _dt.date, hour: int, minute: int = 0) -> _dt.datetime:
     """``day`` at ``hour:minute`` US/Eastern (DST-aware)."""
     return _dt.datetime(day.year, day.month, day.day, hour, minute, tzinfo=ET)
+
+
+def stopwatch() -> float:
+    """Monotonic seconds for measuring how long something takes (never a point in time, so it
+    has no effect on point-in-time data; chat progress messages use it)."""
+    import time
+
+    return time.monotonic()

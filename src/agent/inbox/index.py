@@ -7,7 +7,7 @@ so tests and CI need neither Ollama nor the API.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import psycopg
@@ -61,7 +61,11 @@ def document_chunks(row: dict) -> tuple[str, list[chunking.Chunk]]:
     raise ValueError(f"no chunker for doc_type {doc_type!r}")
 
 
-def pending_documents(conn: psycopg.Connection, limit: int) -> Iterator[dict]:
+def pending_documents(
+    conn: psycopg.Connection, limit: int, doc_ids: Sequence[int] | None = None
+) -> Iterator[dict]:
+    """Documents without chunks (oldest first); ``doc_ids`` limits it to those documents."""
+    ids = list(doc_ids) if doc_ids is not None else None
     cur = conn.cursor(row_factory=psycopg.rows.dict_row)
     cur.execute(
         """
@@ -72,11 +76,12 @@ def pending_documents(conn: psycopg.Connection, limit: int) -> Iterator[dict]:
         JOIN raw.documents r USING (raw_id)
         LEFT JOIN text.doc_tickers t USING (doc_id)
         WHERE NOT EXISTS (SELECT 1 FROM text.chunks c WHERE c.doc_id = d.doc_id)
+          AND (%s::bigint[] IS NULL OR d.doc_id = ANY(%s::bigint[]))
         GROUP BY d.doc_id, r.payload
         ORDER BY d.available_at, d.doc_id
         LIMIT %s
         """,
-        (limit,),
+        (ids, ids, limit),
     )
     yield from cur.fetchall()
 
@@ -89,11 +94,13 @@ def index_documents(
     limit: int = 500,
     stats: IndexStats | None = None,
     judge=None,
+    doc_ids: Sequence[int] | None = None,
 ) -> IndexStats:
-    """``judge``: SubjectJudge deciding which headline company is the subject (None: rule)."""
+    """``judge``: SubjectJudge deciding which headline company is the subject (None: rule).
+    ``doc_ids``: index only these documents (the chat's on-demand fetch)."""
     stats = stats or IndexStats()
     names = dict(conn.execute("SELECT ticker, name FROM core.securities").fetchall())
-    for row in list(pending_documents(conn, limit)):
+    for row in list(pending_documents(conn, limit, doc_ids)):
         text, chunks = document_chunks(row)
         result = tag_text(f"{row['title'] or ''}\n{text}", uni, resolver)
         passing = (

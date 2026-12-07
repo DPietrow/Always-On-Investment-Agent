@@ -9,7 +9,13 @@ import pytest
 from agent.clock import ET, SimClock, at_et
 from agent.inbox.http import HttpClient
 from agent.inbox.sources import ingest
-from agent.inbox.sources.edgar import EdgarFilings, SecTickers, acceptance_time, parse_form4
+from agent.inbox.sources.edgar import (
+    REPORT_FORMS,
+    EdgarFilings,
+    SecTickers,
+    acceptance_time,
+    parse_form4,
+)
 from agent.jobs import JobContext
 
 D = dt.date
@@ -202,3 +208,94 @@ def test_edgar_ingest(migrated_dsn):
             "Archives" in c or "submissions" in c or "companyfacts" in c or "company_tickers" in c
             for c in calls
         )
+
+
+def _reset_edgar(conn):
+    conn.execute(
+        "TRUNCATE core.securities, core.events, core.insider_txns, "
+        "core.fundamentals, text.documents CASCADE"
+    )
+    conn.execute(
+        "DELETE FROM agent.job_runs WHERE job_name IN ('source:edgar', 'source:sec-tickers')"
+    )
+    conn.execute("ALTER TABLE raw.documents DISABLE TRIGGER documents_immutable")
+    conn.execute("DELETE FROM raw.documents WHERE source IN ('edgar', 'sec-tickers')")
+    conn.execute("ALTER TABLE raw.documents ENABLE TRIGGER documents_immutable")
+    conn.execute(
+        "INSERT INTO core.securities (ticker, cik, name, available_at)"
+        " VALUES ('EXM', 1, 'Example Corp', '2020-01-01')"
+    )
+    conn.commit()
+
+
+@pytest.mark.db
+def test_new_ticker_catches_up_on_reports(migrated_dsn):
+    """A ticker with no stored 10-K/10-Q (e.g. new to the discovery universe) gets its recent
+    reports on an incremental run; afterwards it is back to the 3-day window."""
+    calls, section_calls = [], []
+
+    def fake_sections(cik, accession, form):
+        section_calls.append(form)
+        return {"Item 2": "MD&A text."} if form == "10-Q" else {"Item 7": "MD&A text."}
+
+    with psycopg.connect(migrated_dsn) as conn:
+        _reset_edgar(conn)
+        conn.execute(
+            "INSERT INTO agent.job_runs (job_name, mode, started_at, finished_at, status,"
+            " watermark) VALUES ('source:edgar', 'live', now(), now(), 'success', '2026-03-05')"
+        )
+        conn.commit()
+        clock = SimClock(at_et(D(2026, 3, 5), 18))
+        ctx = JobContext(conn, clock, "live")
+        http = HttpClient(
+            "edgar", headers=UA, transport=httpx.MockTransport(_handler(calls)), clock=clock
+        )
+
+        def src():
+            return EdgarFilings(["EXM"], http, D(2023, 1, 1), sections=fake_sections, expand=False)
+
+        assert ingest(src(), ctx).status == "success"
+        # the 3-day window alone (from 2026-03-02) would miss both reports
+        assert sorted(section_calls) == ["10-K", "10-Q"]
+        titles = [r[0] for r in conn.execute("SELECT title FROM text.documents ORDER BY 1")]
+        assert titles == ["EXM | 10-K 2025-12-31 | Item 7", "EXM | 10-Q 2025-09-30 | Item 2"]
+
+        section_calls.clear()
+        assert ingest(src(), ctx).status == "success"
+        assert section_calls == []  # reports stored: no catch-up, nothing re-downloaded
+
+
+@pytest.mark.db
+def test_forms_filter_limits_to_reports(migrated_dsn):
+    calls = []
+    with psycopg.connect(migrated_dsn) as conn:
+        _reset_edgar(conn)
+        clock = SimClock(at_et(D(2026, 3, 5), 18))
+        http = HttpClient(
+            "edgar", headers=UA, transport=httpx.MockTransport(_handler(calls)), clock=clock
+        )
+        src = EdgarFilings(
+            ["EXM"],
+            http,
+            D(2025, 1, 1),
+            D(2026, 3, 5),
+            sections=lambda *a: {"Item 7": "x"},
+            forms=REPORT_FORMS,
+        )
+        assert ingest(src, JobContext(conn, clock, "live")).status == "success"
+        assert not any(c.endswith("form4.xml") for c in calls)
+        assert conn.execute("SELECT count(*) FROM core.events").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM text.documents").fetchone()[0] == 2
+
+        # stored filings aren't downloaded again (an on-demand re-fetch takes seconds)
+        n = len(calls)
+        src2 = EdgarFilings(
+            ["EXM"],
+            http,
+            D(2025, 1, 1),
+            D(2026, 3, 5),
+            sections=lambda *a: pytest.fail("sections re-downloaded"),
+            forms=REPORT_FORMS,
+        )
+        assert ingest(src2, JobContext(conn, clock, "live")).status == "success"
+        assert all("submissions" in c or "companyfacts" in c for c in calls[n:])

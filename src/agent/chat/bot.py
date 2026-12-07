@@ -19,6 +19,7 @@ import psycopg
 
 from agent.chat import memory
 from agent.chat.agent import Reply, respond
+from agent.chat.progress import Progress
 from agent.chat.tools import ToolContext
 from agent.clock import Clock
 from agent.evals import gate
@@ -66,6 +67,7 @@ class BotCore:
         notify=None,
         reranker=None,
         tools_dsn: str | None = None,
+        fetcher=None,
     ) -> None:
         self.owner_id, self.reader_dsn, self.llm, self.clock = owner_id, reader_dsn, llm, clock
         self.send, self.embedder = send, embedder
@@ -80,6 +82,8 @@ class BotCore:
         # the chat tools' login (chat_reader: no broker tables). Without one, tool calls are
         # refused by the role check rather than run with the bot's broader agent_reader login
         self.tools_dsn = tools_dsn or reader_dsn
+        # on-demand transcripts/filings for chat (agent.inbox.ondemand; its own ingest login)
+        self.fetcher = fetcher
 
     # -- storage ---------------------------------------------------------------------------
 
@@ -156,6 +160,10 @@ class BotCore:
                 ).fetchone()
                 report = row[0] if row else None
             ctx = ToolContext(self.tools_dsn, self.clock.now(), self.embedder, self.reranker)
+            progress = Progress(
+                lambda text: self.send(where, sanitize(text)),
+                getattr(self.fetcher, "estimate", None),
+            ).start()
             try:
                 reply = respond(
                     self.llm,
@@ -165,8 +173,11 @@ class BotCore:
                     m.content,
                     source_msg_id=msg_id,
                     thread_report=report,
+                    fetcher=self.fetcher,
+                    progress=progress,
                 )
             except Exception as e:
+                progress.finish()
                 conn.rollback()
                 _log_error("on_message", e)
                 self._say(
@@ -180,6 +191,7 @@ class BotCore:
                 )
                 conn.commit()
                 return Reply(f"error: {type(e).__name__}")
+            progress.finish()  # no "working on it" after the answer
             extras = [memory.retire_message(i, c) for i, c in reply.retirements] + [
                 memory.proposal_message(i, p) for i, p in reply.proposals
             ]
@@ -338,6 +350,23 @@ def _chunks(text: str, limit: int = 1900) -> list[str]:
 # ------------------------------------------------------------------- discord.py adapter
 
 
+@contextlib.asynccontextmanager
+async def _typing(channel):
+    """Discord's typing indicator while the bot works; a failure to show it is ignored."""
+    cm = None
+    try:
+        cm = channel.typing()
+        await cm.__aenter__()
+    except Exception:
+        cm = None
+    try:
+        yield
+    finally:
+        if cm is not None:
+            with contextlib.suppress(Exception):
+                await cm.__aexit__(None, None, None)
+
+
 def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) -> None:
     """Gateway connection. ``once``: connect, report the guild, catch up, and exit."""
     import asyncio
@@ -429,7 +458,8 @@ def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) 
         inc = incoming(msg)
         if inc:
             try:
-                await asyncio.to_thread(core.on_message, inc)
+                async with _typing(msg.channel):  # "investment agent is typing..." meanwhile
+                    await asyncio.to_thread(core.on_message, inc)
             except Exception as e:
                 _log_error("on_message(outer)", e)
                 with contextlib.suppress(Exception):

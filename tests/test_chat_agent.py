@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 import psycopg
 import pytest
 
-from agent.chat.agent import build_messages, respond
+from agent.chat.agent import MAX_TURNS, build_messages, respond
 from agent.chat.tools import ToolContext
 from agent.clock import at_et
 from agent.llm import LLMClient
@@ -115,6 +115,6 @@ def test_pasted_text_fenced_and_thread_report_included():
 @pytest.mark.db
 def test_step_limit(env):
     ctx, writer, _ = env
-    model = Scripted(*[tool("query_sql", {"sql": "SELECT 1"}, f"t{i}") for i in range(6)])
+    model = Scripted(*[tool("query_sql", {"sql": "SELECT 1"}, f"t{i}") for i in range(MAX_TURNS)])
     reply = respond(LLMClient(model, "chat", True, 45.0), ctx, writer, [], "loop")
     assert "ran out of steps" in reply.text
