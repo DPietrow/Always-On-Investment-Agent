@@ -50,6 +50,7 @@ class ScreenResult:
     score: float = 0.0
     signals: list[dict] = field(default_factory=list)
     sic: int | None = None
+    cik: int | None = None  # same CIK = same company (share classes such as GOOG / GOOGL)
 
 
 def _prices(conn, ticker, as_of: dt.datetime, since: dt.date):
@@ -193,9 +194,9 @@ def screen(
     spy_weekly = weekly_returns(daily_returns(spy_rows))
     constraints = active_constraints(conn)
     profiles = {
-        t: (n, etf, desc, sic)
-        for t, n, etf, desc, sic in conn.execute(
-            "SELECT p.ticker, s.name, p.sector_etf, p.sic_description, p.sic"
+        t: (n, etf, desc, sic, cik)
+        for t, n, etf, desc, sic, cik in conn.execute(
+            "SELECT p.ticker, s.name, p.sector_etf, p.sic_description, p.sic, s.cik"
             " FROM core.company_profile p"
             " LEFT JOIN core.securities s USING (ticker) WHERE p.ticker = ANY(%s)",
             (list(tickers),),
@@ -213,7 +214,7 @@ def screen(
     for t in sorted(set(tickers)):
         if t not in profiles or profiles[t][3] in NON_OPERATING_SIC:
             continue  # not an operating company (fund/ETF/trust/unknown): never a pick
-        name, etf, desc, sic = profiles[t]
+        name, etf, desc, sic, cik = profiles[t]
         m = compute_metrics(conn, t, spy_weekly, as_of)
         reasons = hard_limit_reasons(m, policy)
         for c in constraints:
@@ -221,9 +222,19 @@ def screen(
             if v:
                 reasons.append(v)
         sigs = latest_signals(conn, t, as_of)
-        r = ScreenResult(t, name, etf, m, not reasons, reasons, signals=sigs, sic=sic)
+        r = ScreenResult(t, name, etf, m, not reasons, reasons, signals=sigs, sic=sic, cik=cik)
         if r.passed:
             r.score = score(m, sigs, float(tailwinds.get(etf, 0) or 0), policy)
         results.append(r)
-    results.sort(key=lambda r: (not r.passed, -r.score, r.ticker))
+    results.sort(key=rank_key)
     return results
+
+
+def rank_key(r: ScreenResult) -> tuple:
+    """Passed first, then score. Equal scores are common (the score moves in 0.5 steps), so
+    ties go to lower volatility, then lower beta (the owner's low-to-mid volatility mandate),
+    with the ticker only as a last, deterministic resort."""
+    inf = float("inf")
+    vol = inf if r.metrics.vol is None else r.metrics.vol
+    beta = inf if r.metrics.beta is None else r.metrics.beta
+    return (not r.passed, -r.score, vol, beta, r.ticker)

@@ -213,3 +213,49 @@ def test_commodity_trust_with_sec_profile_is_never_a_candidate(conn_with_univers
     )
     res = {r.ticker for r in scr.screen(c, ["EXM", "GLDX"], AS_OF, POLICY)}
     assert res == {"EXM"}
+
+
+# ------------------------------------------------- ranking ties and share classes (2026-12-07)
+
+
+def _res(t, score, vol, beta, cik=None, passed=True):
+    return scr.ScreenResult(
+        t, t, None, scr.Metrics(beta, vol, 0, 0, 300), passed, score=score, cik=cik
+    )
+
+
+def test_equal_scores_rank_lower_volatility_first_not_alphabetical():
+    rs = [
+        _res("AXP", 1.5, 0.30, 1.1),
+        _res("JPM", 1.5, 0.20, 1.0),
+        _res("BAC", 1.5, 0.20, 0.9),
+        _res("ZZZ", 2.0, 0.40, 1.3),
+        _res("AAA", 3.0, 0.10, 0.5, passed=False),
+    ]
+    assert [r.ticker for r in sorted(rs, key=scr.rank_key)] == ["ZZZ", "BAC", "JPM", "AXP", "AAA"]
+
+
+def test_share_classes_take_one_slot():
+    from agent.generate.packet import one_per_company
+
+    ranked = [
+        _res("GOOG", 2, 0.3, 1, cik=7),
+        _res("GE", 2, 0.3, 1, cik=8),
+        _res("GOOGL", 2, 0.3, 1, cik=7),
+        _res("NEW", 1, 0.3, 1),
+    ]
+    # best-ranked class kept, in its place; a ticker without a CIK is never merged
+    assert [r.ticker for r in one_per_company(ranked, set(), {})] == ["GOOG", "GE", "NEW"]
+    # the watchlist's class wins, in the company's best place
+    assert [r.ticker for r in one_per_company(ranked, {"GOOGL"}, {})] == ["GOOGL", "GE", "NEW"]
+    # a held class beats the watchlist
+    held = {"GOOG": SimpleNamespace(add_to_existing=True)}
+    assert one_per_company(ranked, {"GOOGL"}, held)[0].ticker == "GOOG"
+
+
+def test_generator_prompt_sizes_picks_and_keeps_runners_up():
+    from agent.llm import load_prompt
+
+    text = load_prompt("generator").text
+    assert "portfolio.names_this_period" in text and "runners-up" in text
+    assert "never fewer picks or watch items" in text
