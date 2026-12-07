@@ -276,7 +276,7 @@ def on_demand_estimate(conn: psycopg.Connection) -> float:
 
 
 def on_demand_buy_candidates(
-    rt: Runtime, handler: Callable[[JobContext], object] | None = None
+    rt: Runtime, handler: Callable[[JobContext], object] | None = None, check_only: bool = False
 ) -> dict:
     """The owner's "buy candidates now" from chat: at most ON_DEMAND_PER_DAY runs a day (ET),
     one at a time. Returns a summary for the chat model; the report itself is posted in #chat
@@ -290,6 +290,14 @@ def on_demand_buy_candidates(
             " AND started_at >= %s",
             (ON_DEMAND_BUY_JOB, at_et(rt.clock.today(), 0)),
         ).fetchone()[0]
+        if check_only:  # the chat asks how many are left, without running one
+            return {
+                "status": "not run (check only)",
+                "limit_per_day": ON_DEMAND_PER_DAY,
+                "used_today": used,
+                "runs_left_today": max(ON_DEMAND_PER_DAY - used, 0),
+                "resets": "midnight ET",
+            }
         if used >= ON_DEMAND_PER_DAY:
             return {
                 "status": "daily limit reached",
@@ -335,8 +343,8 @@ class OnDemandBuyCandidates:
         except psycopg.Error:
             return ON_DEMAND_DEFAULT_S
 
-    def __call__(self) -> dict:
-        return on_demand_buy_candidates(self.rt)
+    def __call__(self, check_only: bool = False) -> dict:
+        return on_demand_buy_candidates(self.rt, check_only=check_only)
 
 
 def _judge_weekly(rt: Runtime, ctx: JobContext) -> None:

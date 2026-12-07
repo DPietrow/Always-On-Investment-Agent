@@ -60,7 +60,16 @@ def test_dates_read_as_words():
         "closed at $285.39 on December 4th, 2026."
     )
     assert sanitize("[GOOG | Finnhub | 2026-12-04]") == "[GOOG | Finnhub | December 4th, 2026]"
-    for keep in ("2026-10-30T16:31:12", "v2026-12-07x", "2026-02-30", "id 12026-12-07"):
+    assert humanize_dates("Follow up around 2026-12-20: check GOOGL") == (
+        "Follow up around December 20th, 2026: check GOOGL"
+    )
+    for keep in (
+        "2026-10-30T16:31:12",
+        "2026-10-30:16",
+        "v2026-12-07x",
+        "2026-02-30",
+        "id 12026-12-07",
+    ):
         assert humanize_dates(keep) == keep
 
 
