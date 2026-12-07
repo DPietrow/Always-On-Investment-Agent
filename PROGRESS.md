@@ -436,3 +436,4 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - EDGAR no longer re-downloads filings already in raw.documents. Live: re-fetching AAPL took 1.9 s.
   - New agent.clock.stopwatch() for durations (the no-direct-time rule stays).
   - ruff clean; full suite 827 passed.
+- Owner approved: build/phase-8 pushed and merged into main (7a74f4d, pushed). Bot restarted through the \InvestmentAgent\bot scheduled task (22:27 ET) on the new code: chat prompt v5, fetch_company_documents, slow-answer acknowledgements. No errors in logs/bot.log.
