@@ -33,6 +33,9 @@ WAIT_UNTIL = (8, 40)
 LATE_AFTER = (8, 45)
 FOLD_AT = (12, 0)
 POST_ATTEMPTS = 3
+FOOTER = (
+    "_Rate this report with 👍 or 👎 on any part. Questions: reply in the thread on this message._"
+)
 
 
 @dataclass
@@ -152,13 +155,13 @@ def run_report(
         newsletter_missing=None if has_anchor else ANCHOR_NEWSLETTER,
         simulated=ctx.mode == "simulated",
         warning=None if l1.passed(checks) else l1.feedback(checks),
+        footer=FOOTER,
     )
     # P6.3: broker trades the owner didn't mention get one deterministic question line.
     from agent.portfolio import reconcile
 
+    # posted as the first message inside the report's thread (where the owner replies)
     question_ids, question = ([], None) if buy else reconcile.report_questions(conn)
-    if question:
-        parts.append(question)
     run_id = conn.execute(
         """INSERT INTO agent.runs (job_name, run_date, mode, prompt_version, model,
                packet_hash, report_text, tokens_in, tokens_out, cost_usd, created_at)
@@ -198,19 +201,31 @@ def run_report(
     # P3.1/P3.2: ledger entries use the actual posting time (never earlier).
     posted_at = clock.now()
     # Thread -> run_id mapping (the Phase 4 bot links discussion in the thread to this run).
+    # Every part is recorded with the run, so 👍/👎 counts on whichever part it lands.
     channels = getattr(deps.outbox, "channels", None)
-    conn.execute(
-        "INSERT INTO agent.messages (discord_id, channel_id, thread_id, run_id, author, body,"
-        " sent_at) VALUES (%s, %s, %s, %s, 'agent', %s, %s) ON CONFLICT (discord_id) DO NOTHING",
-        (
-            posted.message_ids[0],
-            getattr(channels, channel) if channels else channel,
-            posted.thread_id,
-            run_id,
-            parts[0],
-            posted_at,
-        ),
-    )
+    channel_id = getattr(channels, channel) if channels else channel
+    for message_id, part in zip(posted.message_ids, parts, strict=True):
+        conn.execute(
+            "INSERT INTO agent.messages (discord_id, channel_id, thread_id, run_id, author,"
+            " body, sent_at) VALUES (%s, %s, %s, %s, 'agent', %s, %s)"
+            " ON CONFLICT (discord_id) DO NOTHING",
+            (message_id, channel_id, posted.thread_id, run_id, part, posted_at),
+        )
+    if question and posted.thread_id:
+        try:
+            qid = deps.outbox.post_in_thread(posted.thread_id, question)
+        except OutboxError as e:  # non-essential: asked again in the next report
+            _log(deps, f"Portfolio question for run {run_id} not posted: {e}")
+            question_ids = []
+        else:
+            conn.execute(
+                "INSERT INTO agent.messages (discord_id, channel_id, thread_id, run_id, author,"
+                " body, sent_at) VALUES (%s, %s, %s, %s, 'agent', %s, %s)"
+                " ON CONFLICT (discord_id) DO NOTHING",
+                (qid, channel_id, posted.thread_id, run_id, question, posted_at),
+            )
+    elif question:  # no thread to ask in: ask again next time
+        question_ids = []
     reconcile.mark_mentioned(conn, question_ids, posted_at)
     record_recommendations(conn, run_id, report, packet, posted_at, prompt.version)
     if not buy:

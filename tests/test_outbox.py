@@ -34,7 +34,10 @@ def test_fake_discord_report_and_thread():
     fake = FakeDiscord()
     res = fake.post_report(["part one", "part two"], "Report 2026-03-13 · run 7")
     assert [p for _, p in fake.posts] == ["part one", "part two"]
-    assert fake.threads == [(res.message_ids[0], "Report March 13th, 2026 · run 7")]
+    # the thread hangs off the last part, where the footer says to reply
+    assert fake.threads == [(res.message_ids[-1], "Report March 13th, 2026 · run 7")]
+    fake.post_in_thread(res.thread_id, "question")
+    assert fake.posts[-1] == (f"thread:{res.thread_id}", "question")
 
 
 def test_dates_read_as_words():
@@ -99,7 +102,7 @@ def test_discord_rest_client():
     assert first[1] == f"/api/v10/channels/{CH.daily_report}/messages"
     assert first[2]["allowed_mentions"] == {"parse": []}
     assert "x.test" not in first[2]["content"]
-    assert calls[2][1].endswith(f"/messages/{res.message_ids[0]}/threads")
+    assert calls[2][1].endswith(f"/messages/{res.message_ids[-1]}/threads")
     out.post("log", "job failed")
     assert calls[-1][1] == f"/api/v10/channels/{CH.log}/messages"
 

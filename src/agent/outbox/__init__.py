@@ -76,6 +76,8 @@ class Outbox(Protocol):
         self, parts: list[str], thread_name: str, channel: Channel = "daily_report"
     ) -> PostResult: ...
 
+    def post_in_thread(self, thread_id: str, text: str) -> str: ...
+
 
 class DiscordOutbox:
     """Discord REST API. (The gateway bot for conversation uses discord.py, Phase 4.)"""
@@ -117,11 +119,20 @@ class DiscordOutbox:
                 f"/channels/{cid}/messages", {"content": p, "allowed_mentions": {"parse": []}}
             )
             ids.append(msg["id"])
+        # the thread hangs off the LAST part: that's where the reader finishes, and its footer
+        # says to reply there (owner feedback 2026-12-07)
         thread = self._post(
-            f"/channels/{cid}/messages/{ids[0]}/threads",
+            f"/channels/{cid}/messages/{ids[-1]}/threads",
             {"name": humanize_dates(thread_name)[:100], "auto_archive_duration": 1440},
         )
         return PostResult(ids, thread["id"])
+
+    def post_in_thread(self, thread_id: str, text: str) -> str:
+        msg = self._post(
+            f"/channels/{thread_id}/messages",
+            {"content": sanitize(text), "allowed_mentions": {"parse": []}},
+        )
+        return msg["id"]
 
 
 @dataclass
@@ -157,8 +168,13 @@ class FakeDiscord:
             self.posts.append((channel, p))
             ids.append(self._id())
         tid = self._id()
-        self.threads.append((ids[0], humanize_dates(thread_name)))
+        self.threads.append((ids[-1], humanize_dates(thread_name)))
         return PostResult(ids, tid)
+
+    def post_in_thread(self, thread_id: str, text: str) -> str:
+        self._maybe_fail()
+        self.posts.append((f"thread:{thread_id}", sanitize(text)))
+        return self._id()
 
 
 def discord_outbox(cfg) -> DiscordOutbox:

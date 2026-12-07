@@ -12,6 +12,8 @@ import re
 
 import psycopg
 
+from agent.portfolio.fidelity_csv import MONEY_MARKET
+
 ASK_AFTER_SYNCS = 2
 MATCH_DAYS_BEFORE = 5  # a claim may be made a few days after the trade date
 UNCLAIMED_LOOKBACK = dt.timedelta(days=7)  # only recent trades (never the whole history)
@@ -105,6 +107,8 @@ def after_sync(conn: psycopg.Connection, now: dt.datetime) -> list[str]:
            ORDER BY b.trade_date""",
         ((now - UNCLAIMED_LOOKBACK).date(),),
     ).fetchall():
+        if MONEY_MARKET.match(ticker):  # the cash sweep moves on its own: nothing to ask
+            continue
         conn.execute(
             "INSERT INTO agent.trade_claims (source, ticker, side, claimed_at, status, txn_id)"
             " VALUES ('broker', %s, %s, %s, 'unclaimed', %s)",
@@ -121,14 +125,21 @@ def report_questions(conn: psycopg.Connection) -> tuple[list[int], str | None]:
            JOIN core.broker_txns b USING (txn_id)
            WHERE c.status = 'unclaimed' ORDER BY b.trade_date, c.ticker"""
     ).fetchall()
+    ids = [r[0] for r in rows]
+    rows = [r for r in rows if not MONEY_MARKET.match(r[1] or "")]  # cash sweep, not a decision
     if not rows:
-        return [], None
+        return ids, None  # only sweep moves: settled without asking
+    counts: dict[tuple, int] = {}
+    for _, t, side, d in rows:  # several fills of one order read as one line
+        counts[(side, t, d)] = counts.get((side, t, d), 0) + 1
     items = ", ".join(
-        f"{'bought' if side == 'buy' else 'sold'} {t} ({d:%Y-%m-%d})" for _, t, side, d in rows
+        f"{'bought' if side == 'buy' else 'sold'} {t} "
+        f"({d:%Y-%m-%d}{f', {n} orders' if n > 1 else ''})"
+        for (side, t, d), n in counts.items()
     )
-    return [r[0] for r in rows], (
+    return ids, (
         f"**Portfolio question:** the broker shows you {items}, which you didn't mention in "
-        "chat. What was the reasoning? (Reply in this thread; it helps me learn your style.)"
+        "chat. What was the reasoning? (Reply here; it helps me learn your style.)"
     )
 
 

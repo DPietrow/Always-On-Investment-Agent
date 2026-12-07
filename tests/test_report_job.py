@@ -303,3 +303,41 @@ def test_on_demand_buy_candidates_post_in_chat_tagged(conn):
         "claude-opus-5-5",
     )
     assert conn.execute("SELECT channel_id FROM agent.messages").fetchone() == ("chat",)
+
+
+def test_parts_rateable_thread_on_last_part_and_question_inside(conn):
+    """Owner feedback 2026-12-07: 👍/👎 counts on any part, the thread is on the last part
+    (its footer says so), and the portfolio question is asked inside the thread."""
+    conn.execute("TRUNCATE agent.trade_claims, core.broker_txns CASCADE")
+    conn.execute(
+        "INSERT INTO core.broker_txns (txn_id, account_alias, trade_date, action, ticker,"
+        " quantity, available_at) VALUES ('t1', 'taxable', %s, 'BUY', 'EXM', 1, %s)",
+        (DAY, at_et(DAY, 1)),
+    )
+    conn.execute(
+        "INSERT INTO agent.trade_claims (source, ticker, side, claimed_at, status, txn_id)"
+        " VALUES ('broker', 'EXM', 'buy', %s, 'unclaimed', 't1')",
+        (at_et(DAY, 1),),
+    )
+    conn.commit()
+    _newsletter(conn, at_et(DAY, 8, 15))
+    long_macro = json.dumps(
+        {
+            "macro": [{"text": "x" * 1500, "cites": []}, {"text": "y" * 1500, "cites": []}],
+            "items": [],
+        }
+    )
+    deps = _deps(Model(long_macro))
+    assert _run(conn, SimClock(at_et(DAY, 8, 30)), deps).status == "success"
+    report_posts = [p for ch, p in deps.outbox.posts if ch == "daily_report"]
+    assert len(report_posts) >= 2
+    assert "reply in the thread on this message" in report_posts[-1]
+    assert "Portfolio question" not in "".join(report_posts)
+    thread_posts = [p for ch, p in deps.outbox.posts if ch.startswith("thread:")]
+    assert len(thread_posts) == 1 and "Portfolio question" in thread_posts[0]
+    rows = conn.execute(
+        "SELECT count(*) FILTER (WHERE body LIKE '%%Portfolio question%%'), count(*),"
+        " count(DISTINCT run_id), count(DISTINCT thread_id) FROM agent.messages"
+    ).fetchone()
+    assert rows == (1, len(report_posts) + 1, 1, 1)  # every part + the question, one run
+    assert conn.execute("SELECT status FROM agent.trade_claims").fetchone() == ("mentioned",)

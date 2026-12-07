@@ -102,6 +102,12 @@ def test_golden_render_structure():
     ):
         assert section in text
     assert "[1]" in text and "[2]" in text
+    # owner preference: picks/watch items first, then holdings news, then macro
+    pos = [
+        text.index(h)
+        for h in ("**Watch items**", "**Holdings & watchlist news**", "**Macro**", "**Sources**")
+    ]
+    assert pos == sorted(pos)
     assert not re.search(r"\bc\d{3}\b", text), "raw cite ids leaked"
     assert "[1] [EXM | Q1 FY26 call | Jane Doe | Q&A] (March 2nd, 2026)" in text
     assert "evil.example" not in text  # excerpt text is never copied into the report

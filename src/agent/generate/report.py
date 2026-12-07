@@ -138,7 +138,10 @@ def render(
     newsletter_missing: str | None = None,
     simulated: bool = False,
     warning: str | None = None,
+    footer: str | None = None,
 ) -> list[str]:
+    """``footer``: a closing line (where to rate and reply); it ends the last message, which
+    carries the thread."""
     excerpts = {e["cite"]: e for c in packet.body["candidates"] for e in c["excerpts"]}
     order: list[str] = []
 
@@ -172,12 +175,8 @@ def render(
             "📝 Your rules I can't enforce automatically (kept as notes): "
             + "; ".join(u["content"] for u in unenforced)
         )
-    lines += ["", "**Macro**"] + [f"• {b.text} {refs(b.cites)}".rstrip() for b in report.macro]
-    if report.holdings_news:
-        lines += ["", "**Holdings & watchlist news**"]
-        lines += [
-            f"• **{n.ticker}**: {n.text} {refs(n.cites)}".rstrip() for n in report.holdings_news
-        ]
+    # Picks and watch items lead (owner preference 2026-12-06, "lead with the picks"); holdings
+    # news, then macro, follow as context. Citation numbers follow this reading order.
     picks = [i for i in report.items if i.kind == "pick"]
     watch = [i for i in report.items if i.kind == "watch"]
     for title, group in (("Picks", picks), ("Watch items", watch)):
@@ -187,11 +186,19 @@ def render(
         for i in group:
             lines.append(f"**{i.ticker}**: {i.thesis} {refs(i.cites)}".rstrip())
             if i.signals:
-                lines.append("  Signals: " + "; ".join(s.text for s in i.signals))
+                lines.append(
+                    "  Signals: " + "; ".join(s.text.strip().rstrip(".;") for s in i.signals) + "."
+                )
             if i.concentration_impact:
                 lines.append(f"  Concentration: {i.concentration_impact}")
             lines.append(f"  Main risk: {i.main_risk}")
             lines.append(f"  Confidence: {i.confidence}")
+    if report.holdings_news:
+        lines += ["", "**Holdings & watchlist news**"]
+        lines += [
+            f"• **{n.ticker}**: {n.text} {refs(n.cites)}".rstrip() for n in report.holdings_news
+        ]
+    lines += ["", "**Macro**"] + [f"• {b.text} {refs(b.cites)}".rstrip() for b in report.macro]
     if report.open_questions:
         lines += ["", "**Your open questions**"]
         lines += [
@@ -202,6 +209,8 @@ def render(
         for n, c in enumerate(order, 1):
             e = excerpts[c]
             lines.append(f"[{n}] {e['header']} ({e['available_at'][:10]})")
+    if footer:
+        lines += ["", footer]
     return split_messages("\n".join(lines))
 
 

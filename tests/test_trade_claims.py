@@ -77,6 +77,20 @@ def test_unclaimed_recent_trades_only_then_report_question(conn, role_dsn):
     assert _status(conn) == [("broker", "NEW", "mentioned")]
 
 
+def test_cash_sweep_never_asked_and_repeat_fills_grouped(conn, role_dsn):
+    """Owner feedback 2026-12-07: SPAXX moves aren't decisions; two fills of one order read as
+    one line."""
+    _txn(conn, "snaptrade:mm1", MON, "BUY", "SPAXX")
+    _txn(conn, "snaptrade:a1", MON, "BUY", "NEW")
+    _txn(conn, "snaptrade:a2", MON, "BUY", "NEW")
+    reconcile.after_sync(conn, at_et(MON, 19))
+    assert ("broker", "SPAXX", "unclaimed") not in _status(conn)
+    with psycopg.connect(role_dsn("agent_reader")) as report:
+        _, text = reconcile.report_questions(report)
+    assert "bought NEW (2026-03-09, 2 orders)" in text and "SPAXX" not in text
+    assert "Reply here" in text
+
+
 def test_bad_claims_rejected(conn):
     with pytest.raises(ValueError):
         reconcile.record_claim(conn, "not a ticker!", "buy", None, at_et(MON, 10))
