@@ -61,7 +61,7 @@ def proposal_messages(pid: int, diagnosis: str, diff: str, verdict: Verdict) -> 
         head = (
             f"**Change proposal** [proposal #{pid}]{nl}{diag}{nl}{nl}Replay: {scores}; passed "
             "the regression rule. React ✅ to approve (commits locally on "
-            "`prompts/approved`; you push). Diff below."
+            "`prompts/approved`; you push) or ❌ to reject. Diff below."
         )
     else:
         head = (
@@ -244,6 +244,16 @@ def _git_bytes(repo: Path, *args: str) -> bytes:
     if res.returncode != 0:
         raise GateError(f"git {args[0]} failed")
     return res.stdout
+
+
+def reject(reader: psycopg.Connection, pid: int, now: dt.datetime) -> str | None:
+    """Bot side of the owner's ❌ in #proposals: reject an open proposal. None when it was
+    already decided (nothing to say)."""
+    ok = reader.execute("SELECT agent.reject_proposal(%s, %s)", (pid, now)).fetchone()[0]
+    reader.commit()
+    if not ok:
+        return None
+    return f"❌ Proposal #{pid} rejected: the generator prompt stays as it is."
 
 
 def approve(

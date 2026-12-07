@@ -304,3 +304,39 @@ def test_check_commits_opens_pr_and_emails(migrated_dsn, reader_dsn, repo, tmp_p
     pr = "https://github.com/DPietrow/Always-On-Investment-Agent/pull/9"
     assert f"PR ready for review: {pr} (e-mailed you)" in sent[-1]
     assert "pull/9" in mails[0][1]
+
+
+@pytest.mark.db
+def test_owner_cross_rejects_an_open_proposal_once(migrated_dsn, reader_dsn, repo, tmp_path):
+    """Owner request 2026-12-07: ❌ rejects (and it stops counting as waiting)."""
+    with psycopg.connect(migrated_dsn) as c:
+        c.execute("TRUNCATE agent.change_proposals, agent.messages CASCADE")
+        pid = _proposal(c, PASS)
+        c.execute(
+            "INSERT INTO agent.messages (discord_id, channel_id, author, body, sent_at)"
+            " VALUES ('9701', '100000000000000023', 'agent', %s, %s)",
+            (f"**Change proposal** [proposal #{pid}]", NOW),
+        )
+        c.commit()
+    sent = []
+    bot = BotCore(
+        OWNER,
+        reader_dsn,
+        LLMClient(None, "chat", True, 45.0),
+        SimClock(NOW),
+        lambda where, text: sent.append(text) or str(9800 + len(sent)),
+        None,
+        gate_repo=repo,
+        gate_worktree=tmp_path / "wt",
+    )
+    assert bot.on_reaction(Reaction("9701", "❌", STRANGER)) is None
+    assert bot.on_reaction(Reaction("9701", "❌", OWNER)) == "rejected"
+    assert sent == [f"❌ Proposal #{pid} rejected: the generator prompt stays as it is."]
+    assert bot.on_reaction(Reaction("9701", "❌", OWNER), replay=True) is None  # once only
+    assert bot.on_reaction(Reaction("9701", "✅", OWNER)) == "not approved"  # decided
+    with psycopg.connect(migrated_dsn) as c:
+        assert c.execute(
+            "SELECT status, decided_at IS NOT NULL FROM agent.change_proposals"
+            " WHERE proposal_id = %s",
+            (pid,),
+        ).fetchone() == ("rejected", True)
