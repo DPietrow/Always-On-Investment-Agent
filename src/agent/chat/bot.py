@@ -347,12 +347,23 @@ class BotCore:
                 if result:
                     self._ack(conn, r.message_id, item, "confirmed")
             elif r.emoji in THUMBS and run_id is not None:
-                conn.execute(
-                    "INSERT INTO agent.human_labels (run_id, reaction, labeled_at)"
-                    " VALUES (%s, %s, %s)",
-                    (run_id, THUMBS[r.emoji], self.clock.now()),
-                )
-                result = f"label {THUMBS[r.emoji]}"
+                # One rating per report (owner 2026-12-08): a report posts in several parts
+                # and 👍 on each is still one 👍. The latest rating stands, so a change of
+                # mind (👍 then 👎) is recorded; a repeat of the current one is not.
+                latest = conn.execute(
+                    "SELECT reaction FROM agent.human_labels WHERE run_id = %s"
+                    " ORDER BY labeled_at DESC, label_id DESC LIMIT 1",
+                    (run_id,),
+                ).fetchone()
+                if latest and latest[0] == THUMBS[r.emoji]:
+                    result = f"label {THUMBS[r.emoji]} (already rated)"
+                else:
+                    conn.execute(
+                        "INSERT INTO agent.human_labels (run_id, reaction, labeled_at)"
+                        " VALUES (%s, %s, %s)",
+                        (run_id, THUMBS[r.emoji], self.clock.now()),
+                    )
+                    result = f"label {THUMBS[r.emoji]}"
             conn.commit()
             return result
 

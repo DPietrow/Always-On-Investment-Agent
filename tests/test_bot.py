@@ -187,6 +187,29 @@ def test_thumbs_on_report_records_label(setup):
         )
 
 
+def test_one_rating_per_report_latest_wins(setup):
+    """Owner 2026-12-08: a report posts in several parts; 👍 on each is still one rating."""
+    reader, run_id, owner = setup
+    with psycopg.connect(owner) as c:
+        c.execute(
+            "INSERT INTO agent.messages (discord_id, channel_id, thread_id, run_id, author,"
+            " body, sent_at) VALUES ('8001', %s, %s, %s, 'agent', 'report part 2', %s)",
+            ("100000000000000021", THREAD, run_id, T),
+        )
+    bot = core(reader, Model(), Sent())
+    assert bot.on_reaction(Reaction("8000", "👍", OWNER)) == "label up"
+    assert bot.on_reaction(Reaction("8001", "👍", OWNER)) == "label up (already rated)"
+    assert bot.on_reaction(Reaction("8001", "👎", OWNER)) == "label down"  # change of mind
+    with psycopg.connect(owner) as c:
+        rows = c.execute("SELECT reaction FROM agent.human_labels ORDER BY label_id").fetchall()
+        assert rows == [("up",), ("down",)]
+
+        from agent.evals.judge import gather
+
+        labels = gather(c, T + dt.timedelta(days=1))["owner_labels"]
+        assert labels["counts"] == {"down": 1}  # one report, its latest rating
+
+
 def test_catch_up_handles_missed_once(setup):
     reader, _, _ = setup
     sent = Sent()

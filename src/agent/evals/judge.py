@@ -100,8 +100,16 @@ def failure_patterns(conn: psycopg.Connection, since: dt.datetime) -> list[dict]
 
 def gather(conn: psycopg.Connection, now: dt.datetime, days: int = 7) -> dict:
     since = now - dt.timedelta(days=days)
+    # one rating per report: the owner's latest (a report posts in parts; each can be rated)
     labels = conn.execute(
-        "SELECT reaction, note FROM agent.human_labels WHERE labeled_at >= %s", (since,)
+        """SELECT DISTINCT ON (run_id) reaction, note FROM agent.human_labels
+           WHERE labeled_at >= %s ORDER BY run_id, labeled_at DESC, label_id DESC""",
+        (since,),
+    ).fetchall()
+    notes = conn.execute(
+        "SELECT note FROM agent.human_labels WHERE labeled_at >= %s AND note <> ''"
+        " ORDER BY labeled_at",
+        (since,),
     ).fetchall()
     adoption = dict(
         conn.execute("SELECT label, count(*) FROM agent.adoption GROUP BY 1").fetchall()
@@ -119,7 +127,7 @@ def gather(conn: psycopg.Connection, now: dt.datetime, days: int = 7) -> dict:
         "patterns": failure_patterns(conn, since),
         "owner_labels": {
             "counts": dict(Counter(r for r, _ in labels)),
-            "notes": [n[:200] for _, n in labels if n][:20],
+            "notes": [n[:200] for (n,) in notes][:20],
         },
         "adoption": adoption,
         "outcomes": outcomes,

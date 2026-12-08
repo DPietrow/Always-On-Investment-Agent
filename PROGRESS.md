@@ -491,3 +491,8 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Measurement: the monthly scoreboard adds "Pick slots: reports in <last month>" (slots filled %, no-pick and partly-filled reports, how many from too few eligible, window-closed reports); scheduled live reports only. Chat's query_sql hint lists the columns.
   - Full suite 887 passed.
   - Deployed: pushed build/phase-8, merged into main (281fbd1, CI green), migration 0027 applied live, bot restarted.
+- 2026-12-08 owner rated the Dec 8 report 👍 on each of its 4 parts: 4 label rows for run 4. Should be one rating per report.
+  - Bot: a 👍/👎 that repeats the report's current (latest) rating is not stored ("already rated"); a changed rating is, and the latest wins.
+  - Weekly judge `gather`: owner label counts are one per report (latest); feedback notes all kept. Monthly calibration already took the latest per run.
+  - The 3 duplicate rows on run 4 remain in the live DB (harmless: every reader now counts one per report).
+  - Full suite 888 passed.
