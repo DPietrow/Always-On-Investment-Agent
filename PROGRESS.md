@@ -496,3 +496,9 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Weekly judge `gather`: owner label counts are one per report (latest); feedback notes all kept. Monthly calibration already took the latest per run.
   - The 3 duplicate rows on run 4 remain in the live DB (harmless: every reader now counts one per report).
   - Full suite 888 passed.
+- 2026-12-08 owner request: taking a 👍/👎 off a report should un-rate it (it was ignored: only reaction adds were handled). Replaces the per-run dedupe above.
+  - Migration 0028: agent.human_labels.message_id (the report part reacted on); a removal is stored as up_removed/down_removed (agent_reader is INSERT-only).
+  - agent/ratings.py: each thumb on each part is tracked; a report's rating = the newest thumb still standing on any part, none once all are off. `report_ratings` feeds the monthly calibration and the weekly judge (one per report); chat feedback rows (no message id) stand alone.
+  - Bot: on_raw_reaction_remove -> on_reaction_remove; repeats store nothing; startup catch-up now syncs 👍/👎 on recent bot messages to the owner's current reactions (added or removed while offline).
+  - Live data fix: the 4 legacy 👍 rows on run 4 (no message id) assigned to its 4 report parts in order; the startup sync corrects any mismatch.
+  - Full suite 889 passed.

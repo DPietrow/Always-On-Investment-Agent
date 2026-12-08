@@ -187,8 +187,13 @@ def test_thumbs_on_report_records_label(setup):
         )
 
 
-def test_one_rating_per_report_latest_wins(setup):
-    """Owner 2026-12-08: a report posts in several parts; 👍 on each is still one rating."""
+def test_one_rating_per_report_and_unreacting_unrates(setup):
+    """Owner 2026-12-08: a report posts in several parts; 👍 on each is still one rating, the
+    newest thumb still standing wins, and taking every thumb off leaves the report unrated."""
+    from agent.evals.judge import gather
+    from agent.evals.scoreboard import calibration
+    from agent.ratings import report_ratings
+
     reader, run_id, owner = setup
     with psycopg.connect(owner) as c:
         c.execute(
@@ -196,18 +201,55 @@ def test_one_rating_per_report_latest_wins(setup):
             " body, sent_at) VALUES ('8001', %s, %s, %s, 'agent', 'report part 2', %s)",
             ("100000000000000021", THREAD, run_id, T),
         )
-    bot = core(reader, Model(), Sent())
+        c.execute(
+            "INSERT INTO agent.verifier_scores (run_id, layer, check_name, score, passed,"
+            " verifier_version, created_at) VALUES (%s, 2, 'groundedness', 5, true, 'v0', %s)",
+            (run_id, T),
+        )
+    clock = SimClock(T)
+    bot = BotCore(OWNER, reader, LLMClient(Model(), "chat", True, 45.0), clock, Sent())
+
+    def rating():
+        clock.advance(dt.timedelta(minutes=1))
+        with psycopg.connect(owner) as c:
+            return report_ratings(c, T - dt.timedelta(days=1), clock.now()).get(run_id)
+
     assert bot.on_reaction(Reaction("8000", "👍", OWNER)) == "label up"
-    assert bot.on_reaction(Reaction("8001", "👍", OWNER)) == "label up (already rated)"
-    assert bot.on_reaction(Reaction("8001", "👎", OWNER)) == "label down"  # change of mind
+    assert bot.on_reaction(Reaction("8001", "👍", OWNER)) == "label up"
+    assert bot.on_reaction(Reaction("8001", "👍", OWNER)) is None  # a repeat: nothing stored
+    assert rating() == "up"
+    with psycopg.connect(owner) as c:  # both parts 👍: still one rated report everywhere
+        assert gather(c, clock.now())["owner_labels"]["counts"] == {"up": 1}
+        assert calibration(c, T - dt.timedelta(days=1), clock.now()).n == 1
+    assert bot.on_reaction_remove(Reaction("8000", "👍", OWNER)) == "label up removed"
+    assert rating() == "up"  # part 2 still has 👍
+    assert bot.on_reaction(Reaction("8000", "👎", OWNER)) == "label down"
+    assert rating() == "down"  # the newest standing thumb wins
+    assert bot.on_reaction_remove(Reaction("8000", "👎", OWNER)) == "label down removed"
+    assert rating() == "up"  # back to part 2's 👍
+    assert bot.on_reaction_remove(Reaction("8001", "👍", OWNER)) == "label up removed"
+    assert rating() is None  # every thumb off: unrated
+    assert bot.on_reaction_remove(Reaction("8001", "👍", OWNER)) is None  # nothing to remove
+    assert bot.on_reaction_remove(Reaction("8001", "👍", "999")) is None  # not the owner
     with psycopg.connect(owner) as c:
-        rows = c.execute("SELECT reaction FROM agent.human_labels ORDER BY label_id").fetchall()
-        assert rows == [("up",), ("down",)]
+        assert gather(c, clock.now())["owner_labels"]["counts"] == {}
+        assert calibration(c, T - dt.timedelta(days=1), clock.now()).n == 0
 
-        from agent.evals.judge import gather
 
-        labels = gather(c, T + dt.timedelta(days=1))["owner_labels"]
-        assert labels["counts"] == {"down": 1}  # one report, its latest rating
+def test_startup_sync_matches_thumbs_changed_while_offline(setup):
+    from agent.ratings import report_ratings
+
+    reader, run_id, owner = setup
+    clock = SimClock(T)
+    bot = BotCore(OWNER, reader, LLMClient(Model(), "chat", True, 45.0), clock, Sent())
+    assert bot.on_reaction(Reaction("8000", "👍", OWNER)) == "label up"
+    clock.advance(dt.timedelta(minutes=1))
+    # offline: the owner swapped 👍 for 👎; the catch-up sees only 👎 on the message now
+    assert bot.sync_thumbs("8000", {"👎"}) == ["label up removed", "label down"]
+    assert bot.sync_thumbs("8000", {"👎"}) == []  # already in step
+    assert bot.sync_thumbs("123", {"👍"}) == []  # not a bot message of a report
+    with psycopg.connect(owner) as c:
+        assert report_ratings(c, T, clock.now() + dt.timedelta(1)) == {run_id: "down"}
 
 
 def test_catch_up_handles_missed_once(setup):
