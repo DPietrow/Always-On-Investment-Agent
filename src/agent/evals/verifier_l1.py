@@ -154,8 +154,7 @@ def _report_texts(report: Report) -> list[str]:
     for i in report.items:
         texts += [i.thesis, i.main_risk, i.concentration_impact or ""] + [s.text for s in i.signals]
     texts += [q.answer for q in report.open_questions]
-    if report.feedback_line:
-        texts.append(report.feedback_line)
+    texts += [t for t in (report.feedback_line, report.pick_shortfall) if t]
     return texts
 
 

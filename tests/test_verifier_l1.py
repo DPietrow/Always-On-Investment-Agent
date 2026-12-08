@@ -106,3 +106,14 @@ def test_filing_table_units_scale_the_numbers_after_them():
     assert not _matches(12.4e9, allowed)  # an invented figure still fails
     two = "Shares (in thousands): 2,500 Revenue (in billions): 3.2"
     assert _table_numbers(two) == [2.5e6, 3.2e9]  # each note scales only up to the next one
+
+
+def test_pick_shortfall_numbers_are_checked():
+    """The no-picks reason (2026-12-08) is prose like any other: its numbers must be in the
+    packet."""
+    packet, report = CLEAN[0]
+    bad = report.model_copy(update={"pick_shortfall": "MSFT fell 37.25% this month."})
+    failed = {r.name for r in verify_l1(bad, packet) if not r.passed}
+    assert "numbers" in failed
+    ok = report.model_copy(update={"pick_shortfall": "The evidence is mixed."})
+    assert passed(verify_l1(ok, packet))

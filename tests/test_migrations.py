@@ -51,7 +51,8 @@ EXPECTED = {
     "text.tag_cache": "text_hash model prompt_version result created_at",
     "agent.signals": "signal_id ticker signal_type value as_of available_at evidence_ids",
     "agent.runs": "run_id job_name run_date mode prompt_version model packet_hash report_text "
-    "tokens_in tokens_out cost_usd created_at",
+    "tokens_in tokens_out cost_usd created_at pick_slots pick_eligible picks_made "
+    "pick_shortfall",
     "agent.recommendations": "rec_id run_id ticker kind posted_at price_at_post thesis "
     "confidence source_clusters prompt_version price_date",
     "agent.shadow_candidates": "run_id ticker rank reason_excluded",

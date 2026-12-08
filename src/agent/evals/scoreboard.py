@@ -141,7 +141,71 @@ def scoreboard(
     return arms, spy
 
 
-def render(month: str, cal: Calibration, arms: list[Arm], spy: float | None, horizon: str) -> str:
+@dataclass
+class SlotStats:
+    """Pick slots vs picks made in scheduled live reports (owner request 2026-12-08)."""
+
+    reports: int = 0
+    closed: int = 0  # contribution window closed: no picks allowed
+    open: int = 0  # reports with at least one slot
+    slots: int = 0
+    picks: int = 0
+    none: int = 0  # slots open, no picks
+    partly: int = 0  # slots open, some but not all filled
+    eligible_short: int = 0  # of none/partly: fewer eligible candidates than slots
+
+
+def pick_slot_stats(conn: psycopg.Connection, start: dt.datetime, end: dt.datetime) -> SlotStats:
+    s = SlotStats()
+    for slots, eligible, made in conn.execute(
+        """SELECT pick_slots, pick_eligible, picks_made FROM agent.runs
+           WHERE mode = 'live' AND job_name IN ('report', 'buy-candidates')
+             AND pick_slots IS NOT NULL AND created_at >= %s AND created_at < %s""",
+        (start, end),
+    ).fetchall():
+        s.reports += 1
+        if slots == 0:
+            s.closed += 1
+            continue
+        s.open += 1
+        s.slots += slots
+        s.picks += min(made, slots)
+        if made < slots:
+            s.none += made == 0
+            s.partly += made > 0
+            s.eligible_short += (eligible or 0) < slots
+    return s
+
+
+def render_slots(month: str, s: SlotStats) -> list[str]:
+    lines = [f"**Pick slots: reports in {month}**"]
+    if not s.reports:
+        return [*lines, "- no scheduled reports recorded"]
+    if s.open:
+        lines.append(
+            f"- {s.picks} of {s.slots} slots filled ({s.picks / s.slots:.0%}) across {s.open} "
+            f"report{'s' if s.open != 1 else ''} with slots open"
+        )
+        short = (
+            f" ({s.eligible_short} because too few candidates had two independent sources)"
+            if s.eligible_short
+            else ""
+        )
+        lines.append(f"- {s.none} with no picks, {s.partly} partly filled{short}")
+    if s.closed:
+        lines.append(f"- {s.closed} with the contribution window closed (no picks allowed)")
+    return lines
+
+
+def render(
+    month: str,
+    cal: Calibration,
+    arms: list[Arm],
+    spy: float | None,
+    horizon: str,
+    slots: tuple[str, SlotStats] | None = None,
+) -> str:
+    """``slots``: (month, stats) for pick slots, the month just ended (no outcome lag)."""
     lines = [f"**Monthly scoreboard: posts in {month}** (excess return vs SPY at {horizon})"]
     for a in arms:
         if a.n == 0:
@@ -170,4 +234,6 @@ def render(month: str, cal: Calibration, arms: list[Arm], spy: float | None, hor
                 "- ⚠️ Persistent disagreement: the rubric likely needs fixing. Only you "
                 "edit `prompts/verifier_rubric.md`."
             )
+    if slots:
+        lines += ["", *render_slots(*slots)]
     return "\n".join(lines)

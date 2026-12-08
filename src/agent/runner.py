@@ -412,7 +412,10 @@ def _calibrate_monthly(rt: Runtime, ctx: JobContext) -> None:
     arms, spy = sb.scoreboard(
         ctx.conn, rt.cfg.broker.taxable_alias, at_et(prev2, 0), at_et(prev, 0), now, "1m"
     )
-    rt.outbox().post("daily_report", sb.render(f"{prev2:%Y-%m}", cal_, arms, spy, "1m"))
+    slots = (f"{prev:%Y-%m}", sb.pick_slot_stats(ctx.conn, start, end))
+    rt.outbox().post(
+        "daily_report", sb.render(f"{prev2:%Y-%m}", cal_, arms, spy, "1m", slots=slots)
+    )
 
 
 def _cost_report(rt: Runtime, ctx: JobContext) -> str:

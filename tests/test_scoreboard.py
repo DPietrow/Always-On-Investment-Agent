@@ -126,3 +126,41 @@ def test_on_demand_picks_are_tracked_not_scored(conn, migrated_dsn):
         c.commit()
     arms, _ = sb.scoreboard(conn, "taxable", MAR, APR, NOW)
     assert {a.name: a for a in arms}["LLM recommendations"].n == 10  # unchanged
+
+
+def test_pick_slot_stats(conn, migrated_dsn):
+    """Owner request 2026-12-08: how often reports leave pick slots empty, and why."""
+    rows = [  # (job, mode, slots, eligible, made)
+        ("report", "live", 2, 8, 2),  # filled
+        ("report", "live", 2, 8, 0),  # no picks: judgment
+        ("report", "live", 2, 1, 1),  # partly: only 1 eligible
+        ("report", "live", 0, 8, 0),  # window closed
+        ("buy-candidates", "live", 3, 8, 3),
+        ("buy-candidates-chat", "live", 2, 8, 0),  # on demand: not measured
+        ("report", "simulated", 2, 8, 0),  # simulations: not measured
+        ("control", "live", None, None, None),
+    ]
+    with psycopg.connect(migrated_dsn) as owner:  # the evaluator only reads agent.runs
+        for i, (job, mode, slots, eligible, made) in enumerate(rows):
+            owner.execute(
+                "INSERT INTO agent.runs (job_name, run_date, mode, created_at, pick_slots,"
+                " pick_eligible, picks_made) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (
+                    job,
+                    dt.date(2026, 4, 1 + i),
+                    mode,
+                    at_et(dt.date(2026, 4, 1 + i), 8, 30),
+                    slots,
+                    eligible,
+                    made,
+                ),
+            )
+    s = sb.pick_slot_stats(conn, APR, at_et(dt.date(2026, 5, 1), 0))
+    assert (s.reports, s.open, s.closed, s.slots, s.picks) == (5, 4, 1, 9, 6)
+    assert (s.none, s.partly, s.eligible_short) == (1, 1, 1)
+    text = sb.render("2026-03", sb.Calibration(0, 0, 0, 0), [], None, "1m", slots=("2026-04", s))
+    assert "**Pick slots: reports in 2026-04**" in text
+    assert "- 6 of 9 slots filled (67%) across 4 reports with slots open" in text
+    assert "- 1 with no picks, 1 partly filled (1 because too few candidates" in text
+    assert "- 1 with the contribution window closed" in text
+    assert "no scheduled reports" in "\n".join(sb.render_slots("2026-05", sb.SlotStats()))
