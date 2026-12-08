@@ -2,7 +2,8 @@
 
 1. citations   - every cite id resolves to an excerpt in this run's packet
 2. numbers     - every number in the prose appears in the packet (within rounding tolerance;
-                 ratios also match as percentages). Years, small counts (<= 10) and numbers
+                 ratios also match as percentages; filing tables "(in millions)" match at
+                 full value). Years, small counts (<= 10) and numbers
                  glued to letters (FY26, Q3) are not checked.
 3. tickers     - items are packet candidates; news tickers are candidates, events or benchmarks
 4. picks       - each pick cites >= 2 independent source clusters, is within the beta/vol caps
@@ -24,7 +25,8 @@ from psycopg.types.json import Jsonb
 from agent.generate.packet import Packet
 from agent.generate.report import DISCORD_LIMIT, Report, render
 
-VERSION = "l1-v3"  # v2: scaled figures, period labels; v3: US$, "over N days", signal ratios
+VERSION = "l1-v4"  # v2: scaled figures, period labels; v3: US$, "over N days", signal ratios
+# v4: filing tables' unit notes ("(in millions)") scale the numbers that follow them
 MAX_PARTS = 6
 NUMBER = re.compile(r"(?<![\w.])[-+]?\$?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?(%|x|bp)?(?![\w])")
 SCALED = re.compile(
@@ -41,6 +43,7 @@ SCALE = {
     "bn": 1e9,
     "b": 1e9,
 }
+UNIT_NOTE = re.compile(r"\bin (thousands|millions|billions)\b", re.I)
 PERIOD_LABEL = re.compile(
     r"\b\d+-(?:day|week|month|quarter|year)s?\b"
     r"|\b(?:over|past|last|in|the)\s+(?:the\s+)?(?:last\s+|past\s+)?\d+\s+(?:trading\s+)?"
@@ -75,6 +78,19 @@ def _numbers(text: str) -> list[float]:
     for m in NUMBER.finditer(text):
         whole = m[1].replace(",", "")
         out.append(float(whole + (m[2] or "")))
+    return out
+
+
+def _table_numbers(text: str) -> list[float]:
+    """Filing tables state their unit once ("(in millions)", "in thousands, except per
+    share"); a report writes those figures at full value ("$11.1B" for 11,121). Numbers after
+    a unit note also count at the stated scale, up to the next unit note."""
+    notes = list(UNIT_NOTE.finditer(text))
+    out = []
+    for i, m in enumerate(notes):
+        end = notes[i + 1].start() if i + 1 < len(notes) else None
+        scale = SCALE[m[1].lower().rstrip("s")]
+        out += [v * scale for v in _numbers(text[m.end() : end])]
     return out
 
 
@@ -117,6 +133,7 @@ def _packet_numbers(packet: Packet) -> list[float]:
                 walk(v, key)
         elif isinstance(node, str):
             values.extend(_numbers(node))
+            values.extend(_table_numbers(node))
         elif isinstance(node, (int, float)) and not isinstance(node, bool):
             values.append(float(node))
             if key in RATIO_KEYS:
