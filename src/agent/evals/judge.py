@@ -22,6 +22,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from agent.llm import PROMPTS_DIR, LLMClient, load_prompt
+from agent.ratings import report_ratings
 
 TARGET_FILE = "prompts/generator.md"
 MIN_RUNS_PER_PATTERN = 3
@@ -100,8 +101,12 @@ def failure_patterns(conn: psycopg.Connection, since: dt.datetime) -> list[dict]
 
 def gather(conn: psycopg.Connection, now: dt.datetime, days: int = 7) -> dict:
     since = now - dt.timedelta(days=days)
-    labels = conn.execute(
-        "SELECT reaction, note FROM agent.human_labels WHERE labeled_at >= %s", (since,)
+    # one rating per report: the newest thumb still standing on any of its parts
+    ratings = report_ratings(conn, since, now)
+    notes = conn.execute(
+        "SELECT note FROM agent.human_labels WHERE labeled_at >= %s AND note <> ''"
+        " ORDER BY labeled_at",
+        (since,),
     ).fetchall()
     adoption = dict(
         conn.execute("SELECT label, count(*) FROM agent.adoption GROUP BY 1").fetchall()
@@ -118,8 +123,8 @@ def gather(conn: psycopg.Connection, now: dt.datetime, days: int = 7) -> dict:
         "window": {"from": since.isoformat(), "to": now.isoformat()},
         "patterns": failure_patterns(conn, since),
         "owner_labels": {
-            "counts": dict(Counter(r for r, _ in labels)),
-            "notes": [n[:200] for _, n in labels if n][:20],
+            "counts": dict(Counter(ratings.values())),
+            "notes": [n[:200] for (n,) in notes][:20],
         },
         "adoption": adoption,
         "outcomes": outcomes,

@@ -490,3 +490,15 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Migration 0027: agent.runs gains pick_slots, pick_eligible, picks_made, pick_shortfall (the posted line); earlier runs backfilled from their packets (Dec 7 2/2, Dec 8 0/2 with 8 eligible, reason not recorded then). Applied live (the scheduled report runs from this working tree).
   - Measurement: the monthly scoreboard adds "Pick slots: reports in <last month>" (slots filled %, no-pick and partly-filled reports, how many from too few eligible, window-closed reports); scheduled live reports only. Chat's query_sql hint lists the columns.
   - Full suite 887 passed.
+  - Deployed: pushed build/phase-8, merged into main (281fbd1, CI green), migration 0027 applied live, bot restarted.
+- 2026-12-08 owner rated the Dec 8 report 👍 on each of its 4 parts: 4 label rows for run 4. Should be one rating per report.
+  - Bot: a 👍/👎 that repeats the report's current (latest) rating is not stored ("already rated"); a changed rating is, and the latest wins.
+  - Weekly judge `gather`: owner label counts are one per report (latest); feedback notes all kept. Monthly calibration already took the latest per run.
+  - The 3 duplicate rows on run 4 remain in the live DB (harmless: every reader now counts one per report).
+  - Full suite 888 passed.
+- 2026-12-08 owner request: taking a 👍/👎 off a report should un-rate it (it was ignored: only reaction adds were handled). Replaces the per-run dedupe above.
+  - Migration 0028: agent.human_labels.message_id (the report part reacted on); a removal is stored as up_removed/down_removed (agent_reader is INSERT-only).
+  - agent/ratings.py: each thumb on each part is tracked; a report's rating = the newest thumb still standing on any part, none once all are off. `report_ratings` feeds the monthly calibration and the weekly judge (one per report); chat feedback rows (no message id) stand alone.
+  - Bot: on_raw_reaction_remove -> on_reaction_remove; repeats store nothing; startup catch-up now syncs 👍/👎 on recent bot messages to the owner's current reactions (added or removed while offline).
+  - Live data fix: the 4 legacy 👍 rows on run 4 (no message id) assigned to its 4 report parts in order; the startup sync corrects any mismatch.
+  - Full suite 889 passed.

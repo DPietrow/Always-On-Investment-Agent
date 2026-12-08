@@ -19,6 +19,7 @@ import psycopg
 from agent.clock import ET
 from agent.evals.outcomes import add_months, total_return
 from agent.generate.ledger import ON_DEMAND_BUY_JOB
+from agent.ratings import report_ratings
 
 DISAGREE_ALERT = 0.70  # agreement below this, with enough labels, flags the rubric
 MIN_LABELS = 10
@@ -41,15 +42,15 @@ class Calibration:
 
 
 def calibration(conn: psycopg.Connection, start: dt.datetime, end: dt.datetime) -> Calibration:
-    rows = conn.execute(
-        """WITH l2 AS (SELECT run_id, bool_and(passed) AS ok FROM agent.verifier_scores
-                       WHERE layer = 2 GROUP BY run_id),
-                lab AS (SELECT DISTINCT ON (run_id) run_id, reaction FROM agent.human_labels
-                        WHERE reaction IN ('up', 'down') AND labeled_at >= %s AND labeled_at < %s
-                        ORDER BY run_id, labeled_at DESC)
-           SELECT l2.ok, lab.reaction FROM l2 JOIN lab USING (run_id)""",
-        (start, end),
-    ).fetchall()
+    l2 = dict(
+        conn.execute(
+            "SELECT run_id, bool_and(passed) FROM agent.verifier_scores WHERE layer = 2"
+            " GROUP BY run_id"
+        ).fetchall()
+    )
+    # one rating per report: the newest thumb still standing on any of its parts
+    rated = report_ratings(conn, start, end)
+    rows = [(l2[run], reaction) for run, reaction in rated.items() if run in l2]
     c = Calibration(len(rows), 0, 0, 0)
     for ok, reaction in rows:
         if ok == (reaction == "up"):

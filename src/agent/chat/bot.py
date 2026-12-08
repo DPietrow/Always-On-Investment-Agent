@@ -18,7 +18,7 @@ from pathlib import Path
 
 import psycopg
 
-from agent import watchlist
+from agent import ratings, watchlist
 from agent.chat import memory
 from agent.chat.agent import Reply, respond
 from agent.chat.progress import Progress
@@ -347,14 +347,50 @@ class BotCore:
                 if result:
                     self._ack(conn, r.message_id, item, "confirmed")
             elif r.emoji in THUMBS and run_id is not None:
-                conn.execute(
-                    "INSERT INTO agent.human_labels (run_id, reaction, labeled_at)"
-                    " VALUES (%s, %s, %s)",
-                    (run_id, THUMBS[r.emoji], self.clock.now()),
-                )
-                result = f"label {THUMBS[r.emoji]}"
+                # each thumb on each part is tracked; a report counts once (agent/ratings.py)
+                kind = THUMBS[r.emoji]
+                ok = ratings.record(conn, run_id, r.message_id, kind, True, self.clock.now())
+                result = f"label {kind}" if ok else None
             conn.commit()
             return result
+
+    def _rated_part(self, conn: psycopg.Connection, message_id: str) -> int | None:
+        """The run of a bot message that belongs to a report (its parts and its thread)."""
+        row = conn.execute(
+            "SELECT run_id FROM agent.messages WHERE discord_id = %s AND author = 'agent'",
+            (message_id,),
+        ).fetchone()
+        return row[0] if row else None
+
+    def on_reaction_remove(self, r: Reaction) -> str | None:
+        """The owner took a 👍/👎 off a report part: it no longer counts (owner 2026-12-08).
+        The report stays rated while another of its parts still has a thumb."""
+        if r.user_id != self.owner_id or r.emoji not in THUMBS:
+            return None
+        with psycopg.connect(self.reader_dsn) as conn:
+            run_id = self._rated_part(conn, r.message_id)
+            kind = THUMBS[r.emoji]
+            if run_id is None or not ratings.record(
+                conn, run_id, r.message_id, kind, False, self.clock.now()
+            ):
+                return None
+            conn.commit()
+            return f"label {kind} removed"
+
+    def sync_thumbs(self, message_id: str, present: set[str]) -> list[str]:
+        """Startup catch-up: make the recorded thumbs on one bot message match the owner's
+        reactions on it now (added or taken off while the bot was offline)."""
+        out = []
+        with psycopg.connect(self.reader_dsn) as conn:
+            run_id = self._rated_part(conn, message_id)
+            if run_id is None:
+                return out
+            for emoji, kind in THUMBS.items():
+                on = emoji in present
+                if ratings.record(conn, run_id, message_id, kind, on, self.clock.now()):
+                    out.append(f"label {kind}{'' if on else ' removed'}")
+            conn.commit()
+        return out
 
     def last_seen(self, channel_or_thread: str) -> str | None:
         with psycopg.connect(self.reader_dsn) as conn:
@@ -492,8 +528,8 @@ def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) 
         n = await asyncio.to_thread(core.catch_up, missed)
         print(f"catch-up: handled {n} missed owner message(s)")
         # ✅/❌ given while the bot was offline: replay them (confirm / retire / approve /
-        # decline / reject are one-time and refuse a second time; 👍/👎 are not replayed, they
-        # would duplicate labels)
+        # decline / reject are one-time and refuse a second time). 👍/👎 are synced instead:
+        # the recorded thumbs on each message are made to match the owner's reactions now.
         done = []
         for cid in watched:
             ch = client.get_channel(int(cid))
@@ -502,6 +538,13 @@ def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) 
             async for msg in ch.history(limit=REACTION_CATCHUP):
                 if msg.author.id != client.user.id:
                     continue
+                thumbs = set()
+                for react in msg.reactions:
+                    if str(react.emoji) in THUMBS:
+                        async for user in react.users():
+                            if str(user.id) == core.owner_id:
+                                thumbs.add(str(react.emoji))
+                done += await asyncio.to_thread(core.sync_thumbs, str(msg.id), thumbs)
                 for react in msg.reactions:
                     emoji = str(react.emoji)
                     if emoji not in (CONFIRM, DECLINE):
@@ -515,7 +558,7 @@ def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) 
                             )
                             if res:
                                 done.append(res)
-        print(f"catch-up: handled {len(done)} missed ✅/❌ reaction(s) {done}")
+        print(f"catch-up: handled {len(done)} missed reaction change(s) {done}")
         if once:
             await client.close()
 
@@ -540,6 +583,13 @@ def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) 
     async def on_raw_reaction_add(payload):
         await asyncio.to_thread(
             core.on_reaction,
+            Reaction(str(payload.message_id), str(payload.emoji), str(payload.user_id)),
+        )
+
+    @client.event
+    async def on_raw_reaction_remove(payload):
+        await asyncio.to_thread(
+            core.on_reaction_remove,
             Reaction(str(payload.message_id), str(payload.emoji), str(payload.user_id)),
         )
 

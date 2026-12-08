@@ -59,7 +59,7 @@ EXPECTED = {
     "agent.outcomes": "rec_id horizon benchmark ticker_return benchmark_return excess measured_at",
     "agent.verifier_scores": "score_id run_id layer check_name score passed evidence "
     "verifier_version created_at",
-    "agent.human_labels": "label_id run_id reaction note labeled_at",
+    "agent.human_labels": "label_id run_id reaction note labeled_at message_id",
     "agent.adoption": "adoption_id rec_id label matched_txn_id labeled_at",
     "agent.contribution_periods": "period_id expected_date window_end status deposit_amount "
     "deposit_at",
