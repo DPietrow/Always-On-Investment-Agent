@@ -238,7 +238,8 @@ SCHEMAS = [
         "rows. Main tables: core.prices_daily (ticker, date, close, volume), core.securities "
         "(ticker, name), core.company_profile, core.fundamentals, core.estimates_snap, "
         "core.events, core.insider_txns, core.macro_obs, core.portfolio_weights, "
-        "text.documents, agent.runs, agent.recommendations, agent.signals.",
+        "text.documents, agent.runs (per report: pick_slots, pick_eligible, picks_made, "
+        "pick_shortfall), agent.recommendations, agent.signals.",
         "input_schema": {
             "type": "object",
             "properties": {"sql": {"type": "string"}},

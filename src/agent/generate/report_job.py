@@ -22,7 +22,7 @@ from agent.evals import verifier_l1 as l1
 from agent.evals.verifier_l1 import Check
 from agent.generate.ledger import ON_DEMAND_BUY_JOB, record_control, record_recommendations
 from agent.generate.packet import Packet, build_packet, store_packet
-from agent.generate.report import GeneratorError, Report, generate, render
+from agent.generate.report import GeneratorError, Report, generate, pick_slots, render
 from agent.jobs import JobContext
 from agent.llm import LLMClient
 from agent.outbox import Outbox, OutboxError
@@ -156,7 +156,10 @@ def run_report(
         simulated=ctx.mode == "simulated",
         warning=None if l1.passed(checks) else l1.feedback(checks),
         footer=FOOTER,
+        buy_run=buy,
     )
+    slots = pick_slots(packet, buy_run=buy)
+    picks_made = sum(1 for i in report.items if i.kind == "pick")
     # P6.3: broker trades the owner didn't mention get one deterministic question line.
     from agent.portfolio import reconcile
 
@@ -164,8 +167,10 @@ def run_report(
     question_ids, question = ([], None) if buy else reconcile.report_questions(conn)
     run_id = conn.execute(
         """INSERT INTO agent.runs (job_name, run_date, mode, prompt_version, model,
-               packet_hash, report_text, tokens_in, tokens_out, cost_usd, created_at)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, NULL, %s, %s) RETURNING run_id""",
+               packet_hash, report_text, tokens_in, tokens_out, cost_usd, created_at,
+               pick_slots, pick_eligible, picks_made, pick_shortfall)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, NULL, %s, %s, %s, %s, %s, %s)
+           RETURNING run_id""",
         (
             job_name or kind,
             day,
@@ -176,6 +181,11 @@ def run_report(
             "\n".join(parts),
             round(deps.llm.usage["cost_usd"] - cost_before, 6),
             clock.now(),
+            slots.slots,
+            slots.eligible,
+            picks_made,
+            # the reason line as posted (None when every allowed pick was made)
+            slots.note(picks_made, report.pick_shortfall),
         ),
     ).fetchone()[0]
     conn.commit()

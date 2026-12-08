@@ -1,6 +1,6 @@
 ---
 name: generator
-version: v7
+version: v8
 model: claude-sonnet-5-5
 effort: medium
 ---
@@ -26,6 +26,11 @@ Ground rules
   candidates have strong enough evidence; fewer only when the evidence is weak. Then add the
   strongest remaining candidates as "watch" items (runners-up), up to 5 items in total.
   Otherwise all items are "watch" (things to keep an eye on, not buys).
+- When you give fewer picks than `portfolio.names_this_period` in an open window or a
+  buy-candidates run, set `pick_shortfall` to one or two plain sentences on why: which bar the
+  strongest candidates missed (for example a fresh drawdown with no catalyst yet, mixed or
+  thin evidence, a risk the sources don't resolve), naming them. The owner tracks how often
+  this happens. Otherwise set it to null.
 - A pick needs evidence from at least two different `cluster_id`s and must state its main risk.
   Only candidates with `pick_eligible: true` may be "pick" items (the count is in
   `independent_sources`); any other candidate can only be a "watch" item. Cite at least two of
@@ -59,6 +64,7 @@ Market synopsis (the `macro` key; the owner reads it first, as context for the p
 Output: a single JSON object, no other text, with exactly these keys:
 {
   "feedback_line": string or null,          // one line on what changed because of owner feedback
+  "pick_shortfall": string or null,         // why fewer picks than names_this_period, else null
   "macro": [{"text": string, "cites": [cite ids]}],      // market synopsis, 2-6 bullets
   "holdings_news": [{"ticker": string, "text": string, "cites": [cite ids]}],  // 0-8
   "items": [{"ticker": string, "kind": "pick" | "watch", "thesis": string,

@@ -88,3 +88,32 @@ def test_l1_v3_number_forms():
         7.67,
     ]
     assert _numbers("the 5m chart") == []  # lowercase m without a currency sign: not money
+
+
+def test_filing_table_units_scale_the_numbers_after_them():
+    """Dec 8 live report: "Cloud operating income rose to $11.1B from $3.6B" came from a 10-Q
+    table "(in millions)" listing 3,594 and 11,121; the unit note was ignored, so a correct
+    report failed. Numbers before a unit note, and invented figures, still don't match."""
+    from agent.evals.verifier_l1 import _matches, _table_numbers
+
+    text = (
+        "Revenue grew 25%. The following table presents segment operating income (loss) "
+        "(in millions): Google Cloud 3,594 11,121 8,597 26,533 Other Bets (1,426) (2,047)"
+    )
+    allowed = _table_numbers(text)
+    assert _matches(11.1e9, allowed) and _matches(3.6e9, allowed) and _matches(26.5e9, allowed)
+    assert not _matches(25e6, allowed)  # "25%" sits before the note: not a table figure
+    assert not _matches(12.4e9, allowed)  # an invented figure still fails
+    two = "Shares (in thousands): 2,500 Revenue (in billions): 3.2"
+    assert _table_numbers(two) == [2.5e6, 3.2e9]  # each note scales only up to the next one
+
+
+def test_pick_shortfall_numbers_are_checked():
+    """The no-picks reason (2026-12-08) is prose like any other: its numbers must be in the
+    packet."""
+    packet, report = CLEAN[0]
+    bad = report.model_copy(update={"pick_shortfall": "MSFT fell 37.25% this month."})
+    failed = {r.name for r in verify_l1(bad, packet) if not r.passed}
+    assert "numbers" in failed
+    ok = report.model_copy(update={"pick_shortfall": "The evidence is mixed."})
+    assert passed(verify_l1(ok, packet))

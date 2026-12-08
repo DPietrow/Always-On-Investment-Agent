@@ -100,7 +100,13 @@ def test_newsletter_present_posts_without_banner(conn):
     run = conn.execute(
         "SELECT prompt_version, model, packet_hash, cost_usd FROM agent.runs"
     ).fetchone()
-    assert run[0] == "v7" and run[1] == "claude-sonnet-5-5" and run[2] and float(run[3]) > 0
+    assert run[0] == "v8" and run[1] == "claude-sonnet-5-5" and run[2] and float(run[3]) > 0
+    # pick slots are recorded on every report run (2026-12-08), as the report shows them
+    slots, eligible, made, shortfall = conn.execute(
+        "SELECT pick_slots, pick_eligible, picks_made, pick_shortfall FROM agent.runs"
+    ).fetchone()
+    assert slots is not None and eligible is not None and made is not None
+    assert "**Picks**" in text and (shortfall is None or shortfall in text)
     assert deps.outbox.threads[0][1].startswith(f"[SIM] Report {long_date(DAY)} · run ")
     thread = conn.execute("SELECT thread_id, run_id FROM agent.messages").fetchone()
     assert (

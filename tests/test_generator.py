@@ -108,6 +108,7 @@ def test_golden_render_structure():
         text.index(h)
         for h in (
             "**Market synopsis**",
+            "**Picks**",  # always shown (2026-12-08), even with no picks
             "**Watch items**",
             "**Holdings & watchlist news**",
             "**Sources**",
@@ -206,7 +207,7 @@ def test_generate_uses_packet_and_feedback():
     backend = Backend("Here you go:\n" + json.dumps(GOOD))
     client = LLMClient(backend, "report", True, 45.0)
     report, prompt = generate(client, PACKET, feedback="- citation c999 not in packet")
-    assert report.items[0].ticker == "EXM" and prompt.version == "v7"
+    assert report.items[0].ticker == "EXM" and prompt.version == "v8"
     assert "<packet>" in backend.users[0] and "c999 not in packet" in backend.users[0]
     assert client.usage["cost_usd"] > 0
 
@@ -232,3 +233,56 @@ def test_parse_takes_first_json_object_and_generate_retries_once():
     assert parse_report("Here you go:\n" + good + "\nNote: done.").items == []
     with pytest.raises(GeneratorError):
         parse_report("no json here")
+
+
+def _slots_packet(window_open=True, names=2, eligible=3):
+    body = dict(
+        BODY,
+        contribution={"window_open": window_open, "next_expected": "2026-03-16"},
+        portfolio={"names_this_period": names},
+        candidates=[
+            dict(BODY["candidates"][0], ticker=t, pick_eligible=i < eligible)
+            for i, t in enumerate(("EXM", "EXA", "EXB", "EXC"))
+        ],
+    )
+    return Packet(body, packet_hash(body))
+
+
+def _picks_section(packet, report, buy_run=False):
+    text = "\n".join(render(report, packet, buy_run=buy_run))
+    return text[text.index("**Picks**") : text.index("**Holdings & watchlist news**")]
+
+
+def test_no_picks_still_prints_the_section_with_the_reason():
+    """Owner request 2026-12-08: a report with no picks says so and why."""
+    why = "EXM and EXA fell sharply this month with no catalyst yet; waiting for guidance."
+    report = parse_report(json.dumps(dict(GOOD, pick_shortfall=why)))
+    section = _picks_section(_slots_packet(), report)
+    assert "No picks today (2 slots open). " + why in section
+    # no reason from the model: a plain default, never a blank section
+    section = _picks_section(_slots_packet(), parse_report(json.dumps(GOOD)))
+    assert "No picks today (2 slots open). The evidence wasn't strong enough" in section
+
+
+def test_picks_section_explains_policy_and_sourcing_limits():
+    report = parse_report(json.dumps(dict(GOOD, pick_shortfall="ignored here")))
+    closed = _picks_section(_slots_packet(window_open=False), report)
+    assert "contribution window is closed (next expected March 16th, 2026)" in closed
+    assert "ignored here" not in closed
+    # a buy-candidates run counts as open even outside the window
+    assert "2 slots open" in _picks_section(_slots_packet(window_open=False), report, True)
+    assert "no cash to put to work" in _picks_section(_slots_packet(names=0), report)
+    # every eligible candidate was already short of the slots: the sourcing rule, not judgment
+    none_eligible = _picks_section(_slots_packet(eligible=0), report)
+    assert "Only 0 candidates had evidence from two independent sources" in none_eligible
+
+
+def test_full_or_partial_picks():
+    pick = dict(GOOD["items"][0], kind="pick", concentration_impact="New position at 1%.")
+    full = dict(GOOD, items=[pick, dict(pick, ticker="EXA")])
+    section = _picks_section(_slots_packet(), parse_report(json.dumps(full)))
+    assert "**EXM**" in section and "slots open" not in section and "No picks" not in section
+    partial = dict(GOOD, items=[pick], pick_shortfall="EXA's evidence is one newsletter.")
+    section = _picks_section(_slots_packet(), parse_report(json.dumps(partial)))
+    assert "1 pick today (2 slots open). EXA's evidence is one newsletter." in section
+    assert section.index("slots open") < section.index("**EXM**")

@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
@@ -74,6 +75,8 @@ class Answer(_M):
 
 class Report(_M):
     feedback_line: str | None = None
+    # why fewer picks than the policy allowed (owner request 2026-12-08); null when all filled
+    pick_shortfall: str | None = None
     macro: list[Bullet] = Field(min_length=1, max_length=6)
     holdings_news: list[NewsItem] = Field(default_factory=list, max_length=10)
     items: list[Item] = Field(default_factory=list, max_length=5)
@@ -127,6 +130,50 @@ def generate(
         return parse_report(out.text), prompt
 
 
+# ------------------------------------------------------------------------- pick slots
+
+
+@dataclass(frozen=True)
+class PickSlots:
+    """How many picks today's policy allowed, from the packet (owner request 2026-12-08: a
+    report with no picks says why, and runs record it so it can be measured)."""
+
+    slots: int  # portfolio.names_this_period when picks are allowed, else 0
+    eligible: int  # candidates with evidence from two independent sources
+    window_closed: bool
+    next_expected: str | None = None
+
+    def note(self, picks: int, reason: str | None) -> str | None:
+        """The line under **Picks** when fewer picks were made than allowed."""
+        if self.window_closed:
+            if picks:
+                return None
+            nxt = f" (next expected {self.next_expected})" if self.next_expected else ""
+            return (
+                f"No picks today: the contribution window is closed{nxt}, so these are watch "
+                "items only."
+            )
+        if picks >= self.slots:
+            return None if self.slots else "No picks today: no cash to put to work this period."
+        head = f"{'No picks' if picks == 0 else f'{picks} pick'} today ({self.slots} slots open)."
+        if self.eligible <= picks:  # every eligible candidate was picked: sourcing was the limit
+            return (
+                f"{head} Only {self.eligible} candidate{'s' if self.eligible != 1 else ''} had "
+                "evidence from two independent sources."
+            )
+        why = (reason or "").strip() or "The evidence wasn't strong enough for a pick."
+        return f"{head} {why}"
+
+
+def pick_slots(packet: Packet, buy_run: bool = False) -> PickSlots:
+    body = packet.body
+    contribution = body.get("contribution") or {}
+    closed = not (buy_run or contribution.get("window_open"))
+    names = int((body.get("portfolio") or {}).get("names_this_period") or 0)
+    eligible = sum(1 for c in body.get("candidates", []) if c.get("pick_eligible"))
+    return PickSlots(0 if closed else names, eligible, closed, contribution.get("next_expected"))
+
+
 # ------------------------------------------------------------------------- rendering
 
 
@@ -139,9 +186,11 @@ def render(
     simulated: bool = False,
     warning: str | None = None,
     footer: str | None = None,
+    buy_run: bool = False,
 ) -> list[str]:
     """``footer``: a closing line (where to rate and reply); it ends the last message, which
-    carries the thread."""
+    carries the thread. **Picks** always appears: when fewer picks were made than the policy
+    allowed (or none were allowed), it says so and why."""
     excerpts = packet.excerpts
     order: list[str] = []
 
@@ -183,10 +232,11 @@ def render(
     ]
     picks = [i for i in report.items if i.kind == "pick"]
     watch = [i for i in report.items if i.kind == "watch"]
-    for title, group in (("Picks", picks), ("Watch items", watch)):
-        if not group:
+    picks_note = pick_slots(packet, buy_run).note(len(picks), report.pick_shortfall)
+    for title, group, note in (("Picks", picks, picks_note), ("Watch items", watch, None)):
+        if not group and title != "Picks":
             continue
-        lines += ["", f"**{title}**"]
+        lines += ["", f"**{title}**"] + ([f"_{note}_"] if note else [])
         for i in group:
             lines.append(f"**{i.ticker}**: {i.thesis} {refs(i.cites)}".rstrip())
             if i.signals:
