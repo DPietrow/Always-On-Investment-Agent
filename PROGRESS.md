@@ -490,3 +490,4 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Migration 0027: agent.runs gains pick_slots, pick_eligible, picks_made, pick_shortfall (the posted line); earlier runs backfilled from their packets (Dec 7 2/2, Dec 8 0/2 with 8 eligible, reason not recorded then). Applied live (the scheduled report runs from this working tree).
   - Measurement: the monthly scoreboard adds "Pick slots: reports in <last month>" (slots filled %, no-pick and partly-filled reports, how many from too few eligible, window-closed reports); scheduled live reports only. Chat's query_sql hint lists the columns.
   - Full suite 887 passed.
+  - Deployed: pushed build/phase-8, merged into main (281fbd1, CI green), migration 0027 applied live, bot restarted.
