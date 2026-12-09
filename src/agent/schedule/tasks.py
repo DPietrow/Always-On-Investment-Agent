@@ -1,9 +1,7 @@
 """Windows Task Scheduler definitions (P5.5).
 
 One task per scheduled job (from ``JOBS``), plus the bot (at startup and logon, restarted on
-failure, no time limit), recovery (startup with a delay, resume from sleep, logon) and the
-Ollama server at startup (the Ollama app only starts at logon, so after an unattended restart,
-e.g. Windows Update at night, the morning jobs had no embeddings: Dec 9 2026). Every
+failure, no time limit) and recovery (startup with a delay, resume from sleep, logon). Every
 action runs ``agent run <job>``, which re-checks the job's day rule (trading days, contribution
 windows), so triggers can be simple calendar triggers. Morning jobs get ``WakeToRun``.
 
@@ -13,8 +11,6 @@ Registration (P5.6, H16) fills in the owner's account; nothing here touches the 
 from __future__ import annotations
 
 import datetime as dt
-import os
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -152,21 +148,7 @@ def _iso_duration(td: dt.timedelta) -> str:
     return "PT" + (f"{h}H" if h else "") + (f"{m}M" if m or not h else "")
 
 
-def find_ollama() -> str:
-    """ollama.exe for the boot task: on PATH, else the per-user install location, else that
-    location unexpanded (Task Scheduler expands %VARS% in the command)."""
-    found = shutil.which("ollama")
-    if found:
-        return found
-    local = os.environ.get("LOCALAPPDATA")
-    if local and (Path(local) / "Programs" / "Ollama" / "ollama.exe").exists():
-        return str(Path(local) / "Programs" / "Ollama" / "ollama.exe")
-    return r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe"
-
-
-def task_defs(
-    repo: Path, jobs: tuple[J.JobSpec, ...] = J.JOBS, ollama: str | None = None
-) -> list[TaskDef]:
+def task_defs(repo: Path, jobs: tuple[J.JobSpec, ...] = J.JOBS) -> list[TaskDef]:
     exe = str(repo / ".venv" / "Scripts" / "agent.exe")
     out: list[TaskDef] = []
     seen: set[str] = set()
@@ -222,19 +204,6 @@ def task_defs(
             time_limit="PT2H",
         )
     )
-    out.append(
-        TaskDef(
-            name="ollama",
-            description="Ollama server (local embeddings) from startup, before anyone logs on;"
-            " restarted on failure. The Ollama app at logon finds it running.",
-            triggers="    <BootTrigger><Enabled>true</Enabled></BootTrigger>",
-            command=ollama or find_ollama(),
-            arguments="serve",
-            workdir=str(repo),
-            time_limit="PT0S",
-            restart_on_failure=True,
-        )
-    )
     return out
 
 
@@ -288,9 +257,8 @@ def listing(repo: Path) -> list[str]:
             for k in ("CalendarTrigger", "BootTrigger", "LogonTrigger", "EventTrigger")
             if k in t.triggers
         ]
-        prog = "agent" if t.command.endswith("agent.exe") else Path(t.command).stem.lower()
         rows.append(
             f"{FOLDER}{t.name:<22} wake={'Y' if t.wake else 'n'} limit={t.time_limit:<7}"
-            f" {'+'.join(kinds)}  -> {prog} {t.arguments}"
+            f" {'+'.join(kinds)}  -> agent {t.arguments}"
         )
     return rows

@@ -14,7 +14,6 @@ import os
 import re
 import subprocess
 import sys
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -102,7 +101,7 @@ def diagnose(conn: psycopg.Connection, day: dt.date, now: dt.datetime, probes: P
             why = f" ({reason})" if reason else ""
             lines.append(
                 f"The PC restarted at {booted.astimezone(ET):%a %H:%M}{why}; apps that start "
-                "at logon (not as a boot task) weren't running until someone logged on."
+                "at logon (like the Ollama app) weren't running until someone logged on."
             )
     if reports and reports[-1][2] == "failed":
         # a failed run marks its slot missed; recovery only replays slots that never ran
@@ -116,17 +115,6 @@ def diagnose(conn: psycopg.Connection, day: dt.date, now: dt.datetime, probes: P
 
 
 # ------------------------------------------------------------------------------ system probes
-
-
-def _ollama_up() -> bool | None:
-    host = os.environ.get("OLLAMA_HOST", "127.0.0.1:11434")
-    if not host.startswith("http"):
-        host = "http://" + host
-    try:
-        with urllib.request.urlopen(host.rstrip("/") + "/api/version", timeout=3) as r:  # noqa: S310 - local
-            return r.status == 200
-    except OSError:
-        return False
 
 
 def _windows_boot() -> tuple[dt.datetime, str | None] | None:
@@ -186,4 +174,6 @@ def restart_reason_from_xml(xml: str, booted: dt.datetime) -> str | None:
 
 
 def system_probes() -> Probes:
-    return Probes(ollama_up=_ollama_up, last_boot=_windows_boot)
+    from agent.inbox.ollama_server import ollama_up
+
+    return Probes(ollama_up=ollama_up, last_boot=_windows_boot)
