@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 
 import psycopg
@@ -41,6 +42,8 @@ LOG_ROLE = {  # connection role for each job's run_job log (and its main work)
 }
 # roles whose jobs use the watchlist: it is resolved (config + holdings + owner changes) at start
 WATCHLIST_ROLES = {"ingest_writer", "agent_reader"}
+# jobs that embed: in live runs they start Ollama for their duration if it isn't running
+OLLAMA_JOBS = {"ingest-morning", "ingest-evening", "newsletter-poll", "report", "buy-candidates"}
 
 
 @dataclass
@@ -162,7 +165,10 @@ def _report(rt: Runtime, ctx: JobContext) -> None:
 
 
 def _missing_report(rt: Runtime, ctx: JobContext) -> None:
-    alert = checks.missing_report_alert(ctx.conn, rt.clock.now())
+    from agent.schedule.diagnose import system_probes
+
+    probes = rt.extra.get("probes") or system_probes()
+    alert = checks.missing_report_alert(ctx.conn, rt.clock.now(), probes)
     if alert:
         rt.outbox().post("log", alert)
 
@@ -471,6 +477,15 @@ HANDLERS: dict[str, Callable[[Runtime, JobContext], object]] = {
 # --------------------------------------------------------------------------------- dispatch
 
 
+def _ollama_for(name: str, rt: Runtime):
+    """Live embedding jobs: Ollama for the job's duration if it isn't already running."""
+    if name not in OLLAMA_JOBS or rt.target != "live":
+        return nullcontext()
+    from agent.inbox.ollama_server import ensure_ollama
+
+    return (rt.extra.get("ensure_ollama") or ensure_ollama)(rt.clock)
+
+
 def dispatch(name: str, rt: Runtime, force: bool = False, mark: bool = True) -> str:
     """Run job ``name`` now. Returns the job status ('success', 'failed', 'skipped', or
     'not-due' when its day rule says it doesn't run today)."""
@@ -483,7 +498,7 @@ def dispatch(name: str, rt: Runtime, force: bool = False, mark: bool = True) -> 
     if name != "recover" and not force and not todays:
         return "not-due"
     role = LOG_ROLE.get(name, "agent_reader")
-    with psycopg.connect(rt.dsn(role)) as conn:
+    with _ollama_for(name, rt), psycopg.connect(rt.dsn(role)) as conn:
         if role in WATCHLIST_ROLES:
             from agent.watchlist import with_watchlist
 

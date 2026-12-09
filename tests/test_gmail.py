@@ -45,13 +45,17 @@ def _msg(mid: str, when: dt.datetime, subject="Morning brief", sender="24/7 Wall
 
 
 class FakeGmail:
-    def __init__(self, messages):
-        self.messages = {m["id"]: m for m in messages}
+    """Label queries return the labelled messages; inbox queries return ``inbox`` ones."""
+
+    def __init__(self, messages, inbox=()):
+        self.messages = {m["id"]: m for m in [*messages, *inbox]}
+        self.labelled = [m["id"] for m in messages]
+        self.inbox = [m["id"] for m in inbox]
         self.queries = []
 
     def list_ids(self, query):
         self.queries.append(query)
-        return list(self.messages)
+        return list(self.inbox if query.startswith("in:inbox ") else self.labelled)
 
     def get(self, message_id):
         return self.messages[message_id]
@@ -62,6 +66,43 @@ def test_query_always_has_label():
     src = inspect.getsource(gmail)
     # every q= passed to the Gmail API comes from build_query
     assert re.findall(r"\bq=([a-z_]+)", src) == ["query"]
+
+
+def test_fallback_query_is_senders_and_today_only():
+    start = at_et(D(2026, 3, 2), 0)
+    q = gmail.build_fallback_query(["a@news.test", "b@mail.example.test"], start)
+    assert q == f"in:inbox from:(a@news.test OR b@mail.example.test) after:{int(start.timestamp())}"
+    for bad in ([], ["a@news.test) OR (label:anything"], ["Name <a@news.test>"], ["nobody"]):
+        with pytest.raises(gmail.SourceError):
+            gmail.build_fallback_query(bad, start)
+
+
+def test_inbox_fallback_finds_what_the_label_missed():
+    day = D(2026, 3, 2)
+    sent = at_et(day, 8, 5)
+    labelled = _msg("m1", sent)
+    missed = _msg("m2", sent, "Markets", "Axios Markets")
+    account = _msg("m3", sent, "Your trade confirmation is available", "Broker")
+    fake = FakeGmail([labelled], inbox=[labelled, missed, account])
+    src = GmailNewsletters(fake, D(2026, 3, 1))
+    src.senders = ["news@example.test"]
+    payloads = list(src.fetch(None, SimClock(at_et(day, 8, 10))))
+    assert [p.external_id for p in payloads] == ["msg:m1", "msg:m2"]  # m1 once
+    assert src.fallback_hits == 1 and src.skipped_account_mail == 1
+    assert fake.queries == [
+        "label:investments after:2026/03/01",
+        f"in:inbox from:(news@example.test) after:{int(at_et(day, 0).timestamp())}",
+    ]
+
+
+def test_no_fallback_without_known_senders_or_when_off():
+    fake = FakeGmail([_msg("m1", at_et(D(2026, 3, 2), 8))])
+    clock = SimClock(at_et(D(2026, 3, 2), 8, 10))
+    list(GmailNewsletters(fake, D(2026, 3, 1)).fetch(None, clock))  # no senders known yet
+    off = GmailNewsletters(fake, D(2026, 3, 1), fallback=False)
+    off.senders = ["news@example.test"]
+    list(off.fetch(None, clock))
+    assert all(q.startswith("label:investments ") for q in fake.queries)
 
 
 def test_clean_text_drops_noise_and_keeps_paragraphs():
@@ -95,17 +136,24 @@ def test_ingest_newsletters(migrated_dsn):
         from agent.inbox.sources import ingest, last_watermark
 
         assert ingest(GmailNewsletters(fake, D(2026, 3, 1)), ctx).status == "success"
-        assert fake.queries == ["label:investments after:2026/03/01"]
+        assert fake.queries == ["label:investments after:2026/03/01"]  # no senders known yet
         rows = conn.execute(
             "SELECT source, title, available_at, trust_tier FROM text.documents ORDER BY 3"
         ).fetchall()
         assert rows[0] == ("gmail:24/7 Wall St", "Morning brief", sent.astimezone(ET), 3)
         assert rows[1][0] == "gmail:Axios Markets"
         wm = last_watermark(conn, "source:gmail")
-        ingest(GmailNewsletters(fake, D(2026, 3, 1)), ctx)
-        assert fake.queries[-1] == "label:investments after:2026/03/01"  # since-1 day, floor
+        fake.messages["m1"]["labelIds"] = ["Label_1"]  # read since: Gmail dropped UNREAD
+        fake.inbox = ["m3"]  # today's issue the label filter missed
+        fake.messages["m3"] = _msg("m3", sent + dt.timedelta(minutes=9), "Late", "24/7 Wall St")
+        src = GmailNewsletters(fake, D(2026, 3, 1))
+        ingest(src, ctx)
+        assert fake.queries[1] == "label:investments after:2026/03/01"  # since-1 day, floor
+        assert fake.queries[2].startswith("in:inbox from:(news@example.test) after:")
         assert wm.startswith("2026-03-02T08:20")
-        assert conn.execute("SELECT count(*) FROM text.documents").fetchone()[0] == 2
+        assert src.fallback_hits == 1
+        # m1/m2 not stored again (changed labelIds), m3 added from the inbox
+        assert conn.execute("SELECT count(*) FROM text.documents").fetchone()[0] == 3
 
 
 @pytest.mark.parametrize(

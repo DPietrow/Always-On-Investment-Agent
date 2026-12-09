@@ -19,7 +19,7 @@ import psycopg
 import structlog
 from bs4 import BeautifulSoup
 
-from agent.clock import Clock
+from agent.clock import Clock, at_et
 from agent.inbox.http import SourceError
 from agent.inbox.sources import Payload
 from agent.inbox.sources.timing import from_unix
@@ -54,6 +54,29 @@ def is_account_mail(subject: str) -> bool:
 def build_query(after: dt.date) -> str:
     # Gmail's after: is a date; dedupe absorbs the overlap.
     return f"label:{LABEL} after:{after:%Y/%m/%d}"
+
+
+ADDRESS = re.compile(r"^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$")
+
+
+def build_fallback_query(senders: list[str], day_start: dt.datetime) -> str:
+    """Inbox fallback for when the owner's label filter misses: only the newsletters' own
+    sender addresses, only mail since the start of the ingestion day (epoch seconds, so the
+    bound is exact in ET; Gmail reads a bare date in Pacific time)."""
+    if not senders or not all(ADDRESS.match(s) for s in senders):
+        raise SourceError("gmail: fallback needs plain sender addresses")
+    return f"in:inbox from:({' OR '.join(senders)}) after:{int(day_start.timestamp())}"
+
+
+def known_senders(conn: psycopg.Connection) -> list[str]:
+    """Sender addresses of newsletters already ingested via the label (the 'sources')."""
+    rows = conn.execute(
+        "SELECT DISTINCT h->>'value' FROM raw.documents r,"
+        " jsonb_array_elements(r.payload->'payload'->'headers') h"
+        " WHERE r.source = 'gmail' AND lower(h->>'name') = 'from'"
+    ).fetchall()
+    found = {parseaddr(v or "")[1].strip().lower() for (v,) in rows}
+    return sorted(a for a in found if ADDRESS.match(a))
 
 
 class GmailClient(Protocol):
@@ -119,34 +142,75 @@ def sender_name(msg: dict) -> str:
 class GmailNewsletters:
     name = "gmail"
 
-    def __init__(self, client: GmailClient, start: dt.date) -> None:
-        self.client, self.start = client, start
+    def __init__(self, client: GmailClient, start: dt.date, fallback: bool = True) -> None:
+        self.client, self.start, self.fallback = client, start, fallback
         self.skipped_account_mail = 0
+        self.fallback_hits = 0  # today's newsletters the label missed (found in the inbox)
+        self.senders: list[str] = []
+        self.stored_ids: set[str] = set()
 
-    def fetch(self, since: str | None, clock: Clock) -> Iterator[Payload]:
+    def bind(self, conn: psycopg.Connection) -> None:
+        """Before fetching: message ids already stored (Gmail's labelIds change, e.g. UNREAD,
+        so the raw content hash alone doesn't dedupe a re-fetched message) and the known
+        newsletter senders for the inbox fallback."""
+        self.stored_ids = {
+            r[0]
+            for r in conn.execute(
+                "SELECT external_id FROM raw.documents WHERE source = 'gmail'"
+                " AND external_id IS NOT NULL"
+            )
+        }
+        if self.fallback:
+            self.senders = known_senders(conn)
+
+    def _queries(self, since: str | None, clock: Clock) -> list[tuple[str, str]]:
         after = self.start
         if since:
             after = max(self.start, dt.date.fromisoformat(since[:10]) - dt.timedelta(days=1))
         query = build_query(after)
         if not query.startswith(f"label:{LABEL} "):
             raise SourceError("gmail: refusing a query without the investments label")
+        out = [("label", query)]
+        if self.fallback and self.senders:
+            day_start = at_et(clock.today(), 0)  # the ingestion day only, never older mail
+            out.append(("inbox", build_fallback_query(self.senders, day_start)))
+        return out
+
+    def fetch(self, since: str | None, clock: Clock) -> Iterator[Payload]:
         fetched_at = clock.now()
-        for mid in self.client.list_ids(query):
-            msg = self.client.get(mid)
-            if "internalDate" not in msg or "payload" not in msg:
-                raise SourceError("gmail: message has unexpected shape")
-            if is_account_mail(header(msg, "Subject")):
-                self.skipped_account_mail += 1  # count only: never log personal mail
-                continue
-            received = from_unix(int(msg["internalDate"]) / 1000)
-            yield Payload(
-                self.name,
-                f"msg:{msg['id']}",
-                received,
-                msg,
-                watermark=received.isoformat(),
-                meta={"fetched_at": fetched_at.isoformat()},
-            )
+        seen: set[str] = set()
+        for kind, query in self._queries(since, clock):
+            for mid in self.client.list_ids(query):
+                if mid in seen:
+                    continue
+                seen.add(mid)
+                if f"msg:{mid}" in self.stored_ids:
+                    continue
+                payload = self._payload(mid, fetched_at)
+                if payload is None:
+                    continue
+                if kind == "inbox":
+                    self.fallback_hits += 1
+                yield payload
+        if self.fallback_hits:
+            log.warning("gmail.label_missed", count=self.fallback_hits)  # count only
+
+    def _payload(self, mid: str, fetched_at: dt.datetime) -> Payload | None:
+        msg = self.client.get(mid)
+        if "internalDate" not in msg or "payload" not in msg:
+            raise SourceError("gmail: message has unexpected shape")
+        if is_account_mail(header(msg, "Subject")):
+            self.skipped_account_mail += 1  # count only: never log personal mail
+            return None
+        received = from_unix(int(msg["internalDate"]) / 1000)
+        return Payload(
+            self.name,
+            f"msg:{msg['id']}",
+            received,
+            msg,
+            watermark=received.isoformat(),
+            meta={"fetched_at": fetched_at.isoformat()},
+        )
 
     def normalize(self, conn: psycopg.Connection, raw_id: int, payload: Payload) -> None:
         msg = payload.body
