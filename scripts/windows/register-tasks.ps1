@@ -99,3 +99,4 @@ foreach ($f in $files) {
 $pw = $null
 Write-Host "`nRegistered $done task(s) under $Folder. Check: Task Scheduler > Task Scheduler Library > InvestmentAgent."
 Write-Host 'The bot task starts at the next logon/boot; to start it now: Start-ScheduledTask -TaskPath \InvestmentAgent\ -TaskName bot'
+Write-Host 'The ollama task starts the Ollama server at boot (before anyone logs on); the Ollama app at logon finds it running.'

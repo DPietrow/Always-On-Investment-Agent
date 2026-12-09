@@ -1,4 +1,4 @@
-"""P5.5: Task Scheduler XML for every job, the bot and recovery."""
+"""P5.5: Task Scheduler XML for every job, the bot, recovery and the Ollama server."""
 
 import subprocess
 import sys
@@ -14,7 +14,7 @@ REPO = Path(r"C:\repos\Always-On-Investment-Agent")
 
 def test_every_job_has_one_valid_task():
     defs = {t.name: t for t in tasks.task_defs(REPO)}
-    assert {s.name for s in J.JOBS} | {"bot", "recover"} == set(defs)
+    assert {s.name for s in J.JOBS} | {"bot", "recover", "ollama"} == set(defs)
     for t in defs.values():
         assert tasks.validate(t.xml()) == [], t.name
 
@@ -28,6 +28,16 @@ def test_wake_and_limits():
     assert "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>" in bot and "<RestartOnFailure>" in bot
     rec = defs["recover"].xml()
     assert "BootTrigger" in rec and "Power-Troubleshooter" in rec and "LogonTrigger" in rec
+
+
+def test_ollama_server_starts_at_boot():
+    t = {t.name: t for t in tasks.task_defs(REPO, ollama=r"C:\o\ollama.exe")}["ollama"]
+    xml = t.xml()
+    assert t.command == r"C:\o\ollama.exe" and t.arguments == "serve"
+    assert "BootTrigger" in xml and "LogonTrigger" not in xml  # logon: the Ollama app
+    assert "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>" in xml and "<RestartOnFailure>" in xml
+    assert "<LogonType>Password</LogonType>" in xml  # runs before anyone logs on
+    assert tasks.find_ollama().lower().endswith("ollama.exe")
 
 
 def test_two_times_one_task():

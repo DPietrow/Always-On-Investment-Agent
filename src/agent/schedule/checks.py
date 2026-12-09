@@ -9,6 +9,7 @@ import psycopg
 
 from agent.clock import at_et
 from agent.schedule import calendar as cal
+from agent.schedule.diagnose import Probes, diagnose
 
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 AWAY = re.compile(r"^\s*/away\s+(?:until\s+)?(.+?)\s*$", re.I)
@@ -62,12 +63,13 @@ def report_posted(conn: psycopg.Connection, day: dt.date) -> bool:
     )
 
 
-def missing_report_alert(conn: psycopg.Connection, now: dt.datetime) -> str | None:
-    """The 9:15 check: an alert text for #log, or None (posted / not a trading day / away)."""
+def missing_report_alert(
+    conn: psycopg.Connection, now: dt.datetime, probes: Probes | None = None
+) -> str | None:
+    """The 9:15 check: an alert text for #log, or None (posted / not a trading day / away).
+    The alert names the cause (failed jobs and their errors, Ollama, a PC restart)."""
     day = now.date()
     if not cal.is_trading_day(day) or is_away(conn, now) or report_posted(conn, day):
         return None
-    return (
-        f"⚠️ No daily report for {day} by {now:%H:%M} ET. Check job_runs for the report job; "
-        "the recovery job will post it late (until noon) when the PC is back."
-    )
+    lines = diagnose(conn, day, now, probes or Probes())
+    return "\n".join([f"⚠️ No daily report for {day} by {now:%H:%M} ET.", *lines])

@@ -162,7 +162,10 @@ def _report(rt: Runtime, ctx: JobContext) -> None:
 
 
 def _missing_report(rt: Runtime, ctx: JobContext) -> None:
-    alert = checks.missing_report_alert(ctx.conn, rt.clock.now())
+    from agent.schedule.diagnose import system_probes
+
+    probes = rt.extra.get("probes") or system_probes()
+    alert = checks.missing_report_alert(ctx.conn, rt.clock.now(), probes)
     if alert:
         rt.outbox().post("log", alert)
 
