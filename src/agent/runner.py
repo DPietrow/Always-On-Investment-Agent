@@ -77,15 +77,10 @@ def due_today(name: str, now: dt.datetime) -> list[JobSpec]:
 # --------------------------------------------------------------------------------- handlers
 
 
-def _pipeline(rt: Runtime, ctx: JobContext, sources: tuple[str, ...]) -> str | None:
-    from agent.inbox.cluster import cluster_documents
-    from agent.inbox.embed import Embedder
-    from agent.inbox.index import index_documents
-    from agent.inbox.signals import compute_all
-    from agent.inbox.sources import IngestStats, ingest
+def _ingest_sources(rt: Runtime, ctx: JobContext, sources: tuple[str, ...], stats) -> list[str]:
+    """Fetch each source into raw.documents; returns the failures ("name: error")."""
+    from agent.inbox.sources import ingest
     from agent.inbox.sources.registry import build
-    from agent.inbox.tagging import LLMResolver, SubjectJudge, Universe
-    from agent.llm import AnthropicLLM
 
     failed = []
     for name in sources:
@@ -94,9 +89,21 @@ def _pipeline(rt: Runtime, ctx: JobContext, sources: tuple[str, ...]) -> str | N
         except Exception as e:
             failed.append(f"{name}: {type(e).__name__}")
             continue
-        res = ingest(src, JobContext(ctx.conn, rt.clock, ctx.mode), IngestStats())
+        res = ingest(src, JobContext(ctx.conn, rt.clock, ctx.mode), stats)
         if res.status == "failed":
             failed.append(f"{name}: {res.error}")
+    return failed
+
+
+def _index(rt: Runtime, ctx: JobContext) -> None:
+    """Index new raw documents (embeddings, tickers), cluster, recompute signals."""
+    from agent.inbox.cluster import cluster_documents
+    from agent.inbox.embed import Embedder
+    from agent.inbox.index import index_documents
+    from agent.inbox.signals import compute_all
+    from agent.inbox.tagging import LLMResolver, SubjectJudge, Universe
+    from agent.llm import AnthropicLLM
+
     uni = Universe.from_db(ctx.conn, prior=rt.cfg.universe.tickers)
     resolver = LLMResolver(AnthropicLLM(), ctx.conn, rt.clock)
     judge = SubjectJudge(AnthropicLLM(), ctx.conn, rt.clock)
@@ -104,9 +111,43 @@ def _pipeline(rt: Runtime, ctx: JobContext, sources: tuple[str, ...]) -> str | N
     cluster_documents(ctx.conn)
     compute_all(ctx.conn, rt.cfg.universe.tickers, rt.clock.now())
     ctx.conn.commit()
+
+
+def _pipeline(rt: Runtime, ctx: JobContext, sources: tuple[str, ...]) -> str | None:
+    from agent.inbox.sources import IngestStats
+
+    failed = _ingest_sources(rt, ctx, sources, IngestStats())
+    _index(rt, ctx)
     if failed:
         raise RuntimeError("sources failed: " + "; ".join(failed))
     return None
+
+
+def _newsletter_poll(rt: Runtime, ctx: JobContext) -> str | None:
+    """Check Gmail every POLL_MINUTES from 8:10 until the anchor newsletter is indexed, up to a
+    minute before the report stops waiting at 8:40 (a single 8:10 pass missed a newsletter that
+    landed at 8:10). Indexing runs only when new mail came in (signals are stamped per run), and
+    once at the end if none did. Run late (recovery), it is a single pass. Only the last pass's
+    failures fail the job; earlier ones are in job_runs as source:gmail."""
+    from agent.clock import at_et
+    from agent.generate.report_job import POLL_MINUTES, WAIT_UNTIL, anchor_arrived
+    from agent.inbox.sources import IngestStats
+
+    day = rt.clock.today()
+    deadline = at_et(day, *WAIT_UNTIL) - dt.timedelta(minutes=1)
+    indexed = False
+    while True:
+        stats = IngestStats()
+        failed = _ingest_sources(rt, ctx, NEWSLETTER_SOURCES, stats)
+        last = rt.clock.now() >= deadline
+        if stats.stored or (last and not indexed):
+            _index(rt, ctx)
+            indexed = True
+        if last or anchor_arrived(ctx.conn, day, rt.clock.now()):
+            if failed:
+                raise RuntimeError("sources failed: " + "; ".join(failed))
+            return None
+        rt.clock.sleep(min(POLL_MINUTES * 60, (deadline - rt.clock.now()).total_seconds()))
 
 
 def _maintenance(rt: Runtime, ctx: JobContext) -> None:
@@ -467,7 +508,7 @@ HANDLERS: dict[str, Callable[[Runtime, JobContext], object]] = {
     "backup-offsite": _offsite,
     "ingest-morning": lambda rt, ctx: _pipeline(rt, ctx, MORNING_SOURCES),
     "ingest-evening": lambda rt, ctx: _pipeline(rt, ctx, EVENING_SOURCES),
-    "newsletter-poll": lambda rt, ctx: _pipeline(rt, ctx, NEWSLETTER_SOURCES),
+    "newsletter-poll": _newsletter_poll,
     "report": _report,
     "missing-report-check": _missing_report,
     "recover": _recover,
