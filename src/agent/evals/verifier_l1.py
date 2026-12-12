@@ -153,6 +153,10 @@ def _report_texts(report: Report) -> list[str]:
     texts = [b.text for b in report.macro] + [n.text for n in report.holdings_news]
     for i in report.items:
         texts += [i.thesis, i.main_risk, i.concentration_impact or ""] + [s.text for s in i.signals]
+        # a buy-candidates run's deep-dive fields are checked like the rest of the prose
+        texts += [
+            t for t in (i.why_now, i.management, i.bear_case, i.change_view, i.not_picked) if t
+        ]
     texts += [q.answer for q in report.open_questions]
     texts += [t for t in (report.feedback_line, report.pick_shortfall) if t]
     return texts

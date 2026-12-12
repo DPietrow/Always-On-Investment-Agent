@@ -372,11 +372,20 @@ def on_demand_buy_candidates(
             " AND kind IN ('pick', 'watch') ORDER BY kind, rec_id",
             (run_id,),
         ).fetchall()
+        row = conn.execute(
+            "SELECT report_text FROM agent.runs WHERE run_id = %s", (run_id,)
+        ).fetchone()
         conn.rollback()
+    # The posted analysis itself, so the chat answers from it: with only tickers it told the
+    # owner it hadn't read the rationale, then called the report the full rationale (owner
+    # report 2026-12-12).
     return {
         "status": "posted in #chat (with a thread for questions)",
         "run_id": run_id,
         "items": [{"ticker": t, "kind": k, "confidence": c} for t, k, c in picks],
+        "report": row[0] if row else None,
+        "about_report": "the full analysis exactly as posted: every pick's thesis, why now, "
+        "management, evidence, bear case and portfolio fit, and why each runner-up wasn't picked",
         "runs_left_today": ON_DEMAND_PER_DAY - used - 1,
         "note": "on-demand picks are tracked but not counted in the scoreboard",
     }

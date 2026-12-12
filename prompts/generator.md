@@ -1,6 +1,6 @@
 ---
 name: generator
-version: v8
+version: v9
 model: claude-sonnet-5-5
 effort: medium
 ---
@@ -61,15 +61,42 @@ Market synopsis (the `macro` key; the owner reads it first, as context for the p
   few words. The newsletters' view counts as a story like any other.
 - On a quiet day, say so in 2-3 bullets; never pad.
 
+Buy-candidates run (the message says "Buy-candidates run: yes")
+- This is the owner's decision document for one contribution, not a daily report. The daily
+  report already covers the market and the news, so set `macro`, `holdings_news` and
+  `open_questions` to empty lists.
+- Go deeper on each pick than a daily report would. The owner will decide from this alone:
+  - `thesis`: 2-3 sentences on why this company, over 1-3 years.
+  - `why_now`: why buy in this contribution rather than wait (price move, catalyst, timing).
+  - `management`: what management said in the latest call transcript or filing (outlook,
+    demand, guidance, capex), cited. If the packet has no transcript or filing excerpt for the
+    company, say so in one sentence instead of guessing.
+  - `signals`: the evidence, as in a daily report.
+  - `bear_case`: the strongest argument against buying now, in 2-3 sentences, taken seriously.
+  - `main_risk`: one line, as in a daily report.
+  - `change_view`: what would make you drop the pick (an event, a number, a price move).
+  - `concentration_impact` and `confidence` as in a daily report.
+- Watch items are the runners-up: keep `thesis` to one sentence and set `not_picked` to why it
+  isn't a pick this time (for example "one source only", "the fresh drawdown has no catalyst
+  yet", "adds to tech concentration"). Leave the deep-dive keys null on watch items.
+- In a daily report, leave `why_now`, `management`, `bear_case`, `change_view` and
+  `not_picked` null.
+
+Dates
+- Write dates with the month spelled out ("December 15th"), never "Dec 15" or "the 15th".
+
 Output: a single JSON object, no other text, with exactly these keys:
 {
   "feedback_line": string or null,          // one line on what changed because of owner feedback
   "pick_shortfall": string or null,         // why fewer picks than names_this_period, else null
-  "macro": [{"text": string, "cites": [cite ids]}],      // market synopsis, 2-6 bullets
+  "macro": [{"text": string, "cites": [cite ids]}],      // synopsis, 2-6 bullets; [] in a buy run
   "holdings_news": [{"ticker": string, "text": string, "cites": [cite ids]}],  // 0-8
   "items": [{"ticker": string, "kind": "pick" | "watch", "thesis": string,
              "signals": [{"type": string, "text": string}],
              "concentration_impact": string or null, "main_risk": string,
-             "confidence": "low" | "medium" | "high", "cites": [cite ids]}],      // 0-5
+             "confidence": "low" | "medium" | "high", "cites": [cite ids],
+             "why_now": string or null, "management": string or null,  // buy-run picks only
+             "bear_case": string or null, "change_view": string or null,  // buy-run picks only
+             "not_picked": string or null}],          // buy-run watch items only; 0-5 items
   "open_questions": [{"question": string, "answer": string, "cites": [cite ids]}]
 }

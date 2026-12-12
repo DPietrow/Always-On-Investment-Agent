@@ -65,6 +65,14 @@ class Item(_M):
     main_risk: str = Field(min_length=1)
     confidence: Literal["low", "medium", "high"]
     cites: Cites = Field(default_factory=list)
+    # Buy-candidates runs only (owner request 2026-12-12: a pick deep-dive, not a second daily
+    # report). Picks: why now, what management says, the strongest counter-case and what would
+    # change the view. Runners-up (watch items): why each wasn't picked.
+    why_now: str | None = None
+    management: str | None = None
+    bear_case: str | None = None
+    change_view: str | None = None
+    not_picked: str | None = None
 
 
 class Answer(_M):
@@ -77,15 +85,23 @@ class Report(_M):
     feedback_line: str | None = None
     # why fewer picks than the policy allowed (owner request 2026-12-08); null when all filled
     pick_shortfall: str | None = None
-    macro: list[Bullet] = Field(min_length=1, max_length=6)
+    # the market synopsis: required in a daily report, empty in a buy-candidates run
+    macro: list[Bullet] = Field(default_factory=list, max_length=6)
     holdings_news: list[NewsItem] = Field(default_factory=list, max_length=10)
     items: list[Item] = Field(default_factory=list, max_length=5)
     open_questions: list[Answer] = Field(default_factory=list)
 
 
-def parse_report(text: str) -> Report:
+def parse_report(text: str, buy_run: bool = False) -> Report:
     """The first complete JSON object in the output (models sometimes add a second object or a
-    note after it)."""
+    note after it). A daily report needs a market synopsis; a buy-candidates run has none."""
+    report = _parse(text)
+    if not buy_run and not report.macro:
+        raise GeneratorError("model output failed validation: macro needs at least 1 bullet")
+    return report
+
+
+def _parse(text: str) -> Report:
     start = text.find("{")
     if start < 0:
         raise GeneratorError("model output contains no JSON object")
@@ -119,7 +135,7 @@ def generate(
     if out.refused:
         raise GeneratorError("model refused")
     try:
-        return parse_report(out.text), prompt
+        return parse_report(out.text, buy_run), prompt
     except GeneratorError as e:  # one retry with the error fed back; a second failure raises
         retry = msg + (
             f"\n\nYour previous output was not valid ({e}). Return one JSON object only."
@@ -127,7 +143,7 @@ def generate(
         out = client.complete(prompt, retry, max_tokens=8000)
         if out.refused:
             raise GeneratorError("model refused") from None
-        return parse_report(out.text), prompt
+        return parse_report(out.text, buy_run), prompt
 
 
 # ------------------------------------------------------------------------- pick slots
@@ -187,10 +203,16 @@ def render(
     warning: str | None = None,
     footer: str | None = None,
     buy_run: bool = False,
+    on_demand: bool = False,
 ) -> list[str]:
     """``footer``: a closing line (where to rate and reply); it ends the last message, which
     carries the thread. **Picks** always appears: when fewer picks were made than the policy
-    allowed (or none were allowed), it says so and why."""
+    allowed (or none were allowed), it says so and why.
+
+    ``buy_run``: the buy-candidates analysis (owner request 2026-12-12), a deep-dive on the
+    picks for one contribution, not a second daily report: no market synopsis, holdings news or
+    open questions; each pick gets why now, management, the bear case and what would change the
+    view; runners-up say why they weren't picked. ``on_demand``: the owner's run from chat."""
     excerpts = packet.excerpts
     order: list[str] = []
 
@@ -204,7 +226,7 @@ def render(
         return "".join(f"[{n}]" for n in sorted(set(nums)))
 
     date = packet.body["run_date"]
-    lines = [f"**Daily report: {date}**"]
+    lines = _buy_heading(packet, on_demand) if buy_run else [f"**Daily report: {date}**"]
     if simulated:
         lines.append("🧪 Simulation over historical data: not a live report or recommendation.")
     if warning:
@@ -227,32 +249,50 @@ def render(
     # The market synopsis comes first as context (owner request 2026-12-07), then picks and
     # watch items (2026-12-06, "lead with the picks"), then holdings news. Citation numbers
     # follow this reading order. The report's `macro` key carries the synopsis bullets.
-    lines += ["", "**Market synopsis**"] + [
-        f"• {b.text} {refs(b.cites)}".rstrip() for b in report.macro
-    ]
+    if not buy_run:
+        lines += ["", "**Market synopsis**"] + [
+            f"• {b.text} {refs(b.cites)}".rstrip() for b in report.macro
+        ]
     picks = [i for i in report.items if i.kind == "pick"]
     watch = [i for i in report.items if i.kind == "watch"]
     picks_note = pick_slots(packet, buy_run).note(len(picks), report.pick_shortfall)
-    for title, group, note in (("Picks", picks, picks_note), ("Watch items", watch, None)):
-        if not group and title != "Picks":
-            continue
-        lines += ["", f"**{title}**"] + ([f"_{note}_"] if note else [])
-        for i in group:
-            lines.append(f"**{i.ticker}**: {i.thesis} {refs(i.cites)}".rstrip())
-            if i.signals:
-                lines.append(
-                    "  Signals: " + "; ".join(s.text.strip().rstrip(".;") for s in i.signals) + "."
-                )
-            if i.concentration_impact:
-                lines.append(f"  Concentration: {i.concentration_impact}")
-            lines.append(f"  Main risk: {i.main_risk}")
-            lines.append(f"  Confidence: {i.confidence}")
-    if report.holdings_news:
+    if buy_run:
+        names = {c["ticker"]: c.get("name") for c in packet.body.get("candidates", [])}
+        lines += ["", "**Picks**"] + ([f"_{picks_note}_"] if picks_note else [])
+        for i in picks:
+            lines += ["", *_buy_pick(i, names.get(i.ticker), refs(i.cites))]
+        if watch:
+            lines += ["", "**Runners-up**"]
+            for i in watch:
+                lines.append(f"**{i.ticker}**: {i.thesis} {refs(i.cites)}".rstrip())
+                if i.not_picked:
+                    lines.append(f"  Not picked: {i.not_picked}")
+                lines.append(f"  Main risk: {i.main_risk}")
+                lines.append(f"  Confidence: {i.confidence}")
+    else:
+        for title, group, note in (("Picks", picks, picks_note), ("Watch items", watch, None)):
+            if not group and title != "Picks":
+                continue
+            lines += ["", f"**{title}**"] + ([f"_{note}_"] if note else [])
+            for i in group:
+                lines.append(f"**{i.ticker}**: {i.thesis} {refs(i.cites)}".rstrip())
+                if i.signals:
+                    lines.append(
+                        "  Signals: "
+                        + "; ".join(s.text.strip().rstrip(".;") for s in i.signals)
+                        + "."
+                    )
+                if i.concentration_impact:
+                    lines.append(f"  Concentration: {i.concentration_impact}")
+                lines.append(f"  Main risk: {i.main_risk}")
+                lines.append(f"  Confidence: {i.confidence}")
+    # a buy run leaves the news and the owner's questions to the daily report
+    if report.holdings_news and not buy_run:
         lines += ["", "**Holdings & watchlist news**"]
         lines += [
             f"• **{n.ticker}**: {n.text} {refs(n.cites)}".rstrip() for n in report.holdings_news
         ]
-    if report.open_questions:
+    if report.open_questions and not buy_run:
         lines += ["", "**Your open questions**"]
         lines += [
             f"• _{q.question}_: {q.answer} {refs(q.cites)}".rstrip() for q in report.open_questions
@@ -265,6 +305,47 @@ def render(
     if footer:
         lines += ["", footer]
     return split_messages("\n".join(lines))
+
+
+def _buy_heading(packet: Packet, on_demand: bool) -> list[str]:
+    """Which contribution the run is for, its window and how many picks the cash allows."""
+    from agent.schedule import calendar as cal
+
+    run_date = dt.date.fromisoformat(packet.body["run_date"])
+    target = cal.buy_target(run_date)
+    end = cal.contribution_window_end(target)
+    names = int((packet.body.get("portfolio") or {}).get("names_this_period") or 0)
+    kind = "On-demand run" if on_demand else "Scheduled run"
+    cash = f" The cash allows up to {names} pick{'s' if names != 1 else ''}." if names else ""
+    return [
+        f"**Buy candidates for the {target.isoformat()} contribution**",
+        f"_{kind}, {run_date.isoformat()}. Picks are for the window {target.isoformat()} to "
+        f"{end.isoformat()}.{cash} Market news is in the daily report._",
+    ]
+
+
+def _buy_pick(i: Item, name: str | None, refs: str) -> list[str]:
+    """One pick in a buy-candidates run, deep-dive sections in reading order."""
+    label = f"**{i.ticker}**" + (f" ({name})" if name else "")
+    out = [f"{label}: {i.thesis} {refs}".rstrip()]
+    for heading, text in (
+        ("Why now", i.why_now),
+        ("What management says", i.management),
+    ):
+        if text:
+            out.append(f"  {heading}: {text}")
+    if i.signals:
+        out.append("  Evidence: " + "; ".join(s.text.strip().rstrip(".;") for s in i.signals) + ".")
+    for heading, text in (
+        ("Bear case", i.bear_case),
+        ("Main risk", i.main_risk),
+        ("What would change the view", i.change_view),
+        ("Portfolio fit", i.concentration_impact),
+    ):
+        if text:
+            out.append(f"  {heading}: {text}")
+    out.append(f"  Confidence: {i.confidence}")
+    return out
 
 
 def split_messages(text: str, limit: int = DISCORD_LIMIT) -> list[str]:
