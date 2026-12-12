@@ -117,3 +117,19 @@ def test_pick_shortfall_numbers_are_checked():
     assert "numbers" in failed
     ok = report.model_copy(update={"pick_shortfall": "The evidence is mixed."})
     assert passed(verify_l1(ok, packet))
+
+
+@pytest.mark.parametrize(
+    "field", ["why_now", "management", "bear_case", "change_view", "not_picked"]
+)
+def test_buy_run_deep_dive_numbers_are_checked(field):
+    """The buy-candidates deep-dive fields (2026-12-12) are prose like the thesis."""
+    packet, report = next((p, r) for p, r in CLEAN if r.items)
+    item = report.items[0]
+    bad_item = item.model_copy(update={field: "Guidance implies 37.25% growth."})
+    bad = report.model_copy(update={"items": [bad_item, *report.items[1:]]})
+    assert "numbers" in {r.name for r in verify_l1(bad, packet) if not r.passed}
+    ok_item = item.model_copy(update={field: "Management sounded confident."})
+    assert passed(
+        verify_l1(report.model_copy(update={"items": [ok_item, *report.items[1:]]}), packet)
+    )

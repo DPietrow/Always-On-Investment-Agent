@@ -173,6 +173,14 @@ class BotCore:
                     "SELECT report_text FROM agent.runs WHERE run_id = %s", (run_id,)
                 ).fetchone()
                 report = row[0] if row else None
+            try:  # best effort: a schedule glitch must not cost the answer
+                from agent.chat.schedule_info import schedule_context
+
+                schedule = schedule_context(conn, self.clock.now())
+            except Exception as e:
+                conn.rollback()
+                _log_error("schedule_context", e)
+                schedule = None
             ctx = ToolContext(
                 self.tools_dsn, self.clock.now(), self.embedder, self.reranker, self.quote
             )
@@ -194,6 +202,7 @@ class BotCore:
                     progress=progress,
                     buyer=self.buyer,
                     watchlist_seed=self.watchlist_seed,
+                    schedule=schedule,
                 )
             except Exception as e:
                 progress.finish()

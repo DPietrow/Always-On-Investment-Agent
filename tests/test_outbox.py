@@ -76,6 +76,40 @@ def test_dates_read_as_words():
         assert humanize_dates(keep) == keep
 
 
+def test_short_month_dates_spelled_out():
+    """Owner request 2026-12-12: "Dec 11" reads "December 11th" anywhere the bot writes it."""
+    from agent.outbox import humanize_dates
+
+    cases = {
+        "The Dec 10 and Dec 11 reports both say": (
+            "The December 10th and December 11th reports both say"
+        ),
+        "Dec 14 is a Monday": "December 14th is a Monday",
+        "a council vote on Dec. 17.": "a council vote on December 17th.",
+        "sold 2,398 shares on Dec. 8, at 350.37": "sold 2,398 shares on December 8th, at 350.37",
+        "Sources: Q3 call (Oct 27), the 10-Q": "Sources: Q3 call (October 27th), the 10-Q",
+        "next expected December 15, not the 14th": "next expected December 15th, not the 14th",
+        "valid Dec 15\u201323": "valid December 15th\u201323rd",  # en dash
+        "valid Dec 15-23": "valid December 15th-23rd",
+        "on Sept 1 and Jan 2nd, 2027": "on September 1st and January 2nd, 2027",
+        "December 15th, 2026": "December 15th, 2026",
+        # combined with ISO dates (expanded first, never twice)
+        "2026-12-04 and Nov 3": "December 4th, 2026 and November 3rd",
+    }
+    for raw, want in cases.items():
+        assert humanize_dates(raw) == want, raw
+    for keep in (
+        "Dec 2026",  # a month and year
+        "Mar 2026 notes",
+        "may 5 analysts",  # lower case: a word, not a month
+        "Dec 11:30 ET",  # a time
+        "Dec 45",  # not a day
+        "Jun 3.5% rise",
+        "Mayor 5",
+    ):
+        assert humanize_dates(keep) == keep, keep
+
+
 def test_fake_discord_validates_all_parts_before_posting():
     fake = FakeDiscord()
     with pytest.raises(OutboxError):

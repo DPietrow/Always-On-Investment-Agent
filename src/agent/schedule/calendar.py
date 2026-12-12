@@ -107,3 +107,12 @@ def contribution_window_end(expected: dt.date) -> dt.date:
 def buy_candidates_day(expected: dt.date) -> dt.date:
     """``buy-candidates`` runs the evening of the trading day before the expected date."""
     return previous_trading_day(expected)
+
+
+def buy_target(day: dt.date) -> dt.date:
+    """The contribution a buy-candidates run on ``day`` is for: the window open on ``day``,
+    otherwise the next expected date on or after it."""
+    for expected in contribution_dates_between(day - dt.timedelta(days=20), day):
+        if expected <= day <= contribution_window_end(expected):
+            return expected
+    return contribution_dates_between(day, day + dt.timedelta(days=40))[0]

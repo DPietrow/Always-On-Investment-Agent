@@ -112,6 +112,14 @@ def test_pasted_text_fenced_and_thread_report_included():
     assert [m["role"] for m in msgs] == ["user", "assistant", "user"]
 
 
+def test_schedule_block_leads_the_owner_message():
+    msgs = build_messages([], "When are the picks coming?", None, "Next contribution: X")
+    last = msgs[-1]["content"]
+    assert last.startswith("<schedule>\nNext contribution: X\n</schedule>")
+    assert last.endswith("When are the picks coming?")
+    assert "<schedule>" not in build_messages([], "hi", None)[-1]["content"]
+
+
 @pytest.mark.db
 def test_step_limit(env):
     ctx, writer, _ = env

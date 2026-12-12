@@ -157,6 +157,7 @@ def run_report(
         warning=None if l1.passed(checks) else l1.feedback(checks),
         footer=FOOTER,
         buy_run=buy,
+        on_demand=job_name == ON_DEMAND_BUY_JOB,
     )
     slots = pick_slots(packet, buy_run=buy)
     picks_made = sum(1 for i in report.items if i.kind == "pick")

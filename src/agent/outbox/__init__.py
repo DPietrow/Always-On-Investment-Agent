@@ -37,21 +37,60 @@ ALLOWED_LINK = re.compile(r"https://github\.com/DPietrow/Always-On-Investment-Ag
 ISO_DATE = re.compile(r"(?<![\w-])(\d{4})-(\d{2})-(\d{2})(?![\w-]|:\d)")
 
 
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 11 <= n % 100 <= 13 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
 def long_date(d: dt.date) -> str:
     """2026-12-07 -> 'December 7th, 2026'."""
-    n = d.day
-    suffix = "th" if 11 <= n % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
-    return f"{d:%B} {n}{suffix}, {d.year}"
+    return f"{d:%B} {_ordinal(d.day)}, {d.year}"
+
+
+# Month-and-day dates the model writes ("Dec 11", "Dec. 17", "December 15", "Oct 27th") read
+# "December 11th" too (owner request 2026-12-12: months spelled out everywhere). A range's second
+# day gets its ordinal as well ("Dec 15-23" -> "December 15th-23rd"). Case-sensitive, so "may 5"
+# in a sentence is left alone; a 4-digit number after the month ("Dec 2026") is a year, not a day;
+# "Dec 11:30" is a time.
+_MONTHS = {
+    m: full
+    for full in (
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    )
+    for m in (full, full[:3])
+} | {"Sept": "September"}
+MONTH_DAY = re.compile(
+    r"\b(" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\.? "
+    r"(\d{1,2})(?:st|nd|rd|th)?(?![\d:.,]\d|\d|%)"
+    r"(?:([-\u2013])(\d{1,2})(?:st|nd|rd|th)?(?![\d:]|%))?"
+)
 
 
 def humanize_dates(text: str) -> str:
-    def repl(m: re.Match) -> str:
+    def iso(m: re.Match) -> str:
         try:
             return long_date(dt.date(int(m[1]), int(m[2]), int(m[3])))
         except ValueError:  # not a real date (e.g. 2026-13-45): leave it
             return m[0]
 
-    return ISO_DATE.sub(repl, text)
+    def month_day(m: re.Match) -> str:
+        day = int(m[2])
+        if not 1 <= day <= 31 or (m[4] and not day < int(m[4]) <= 31):
+            return m[0]
+        out = f"{_MONTHS[m[1]]} {_ordinal(day)}"
+        return out + (f"{m[3]}{_ordinal(int(m[4]))}" if m[4] else "")
+
+    return MONTH_DAY.sub(month_day, ISO_DATE.sub(iso, text))
 
 
 def sanitize(text: str) -> str:

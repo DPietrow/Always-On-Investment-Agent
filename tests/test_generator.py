@@ -207,7 +207,7 @@ def test_generate_uses_packet_and_feedback():
     backend = Backend("Here you go:\n" + json.dumps(GOOD))
     client = LLMClient(backend, "report", True, 45.0)
     report, prompt = generate(client, PACKET, feedback="- citation c999 not in packet")
-    assert report.items[0].ticker == "EXM" and prompt.version == "v8"
+    assert report.items[0].ticker == "EXM" and prompt.version == "v9"
     assert "<packet>" in backend.users[0] and "c999 not in packet" in backend.users[0]
     assert client.usage["cost_usd"] > 0
 
@@ -270,7 +270,8 @@ def test_picks_section_explains_policy_and_sourcing_limits():
     assert "contribution window is closed (next expected March 16th, 2026)" in closed
     assert "ignored here" not in closed
     # a buy-candidates run counts as open even outside the window
-    assert "2 slots open" in _picks_section(_slots_packet(window_open=False), report, True)
+    buy = "\n".join(render(report, _slots_packet(window_open=False), buy_run=True))
+    assert "No picks today (2 slots open)." in buy
     assert "no cash to put to work" in _picks_section(_slots_packet(names=0), report)
     # every eligible candidate was already short of the slots: the sourcing rule, not judgment
     none_eligible = _picks_section(_slots_packet(eligible=0), report)
@@ -286,3 +287,75 @@ def test_full_or_partial_picks():
     section = _picks_section(_slots_packet(), parse_report(json.dumps(partial)))
     assert "1 pick today (2 slots open). EXA's evidence is one newsletter." in section
     assert section.index("slots open") < section.index("**EXM**")
+
+
+BUY_PICK = dict(
+    GOOD["items"][0],
+    kind="pick",
+    thesis="Orders support growth through next year.",
+    concentration_impact="New position at 1%.",
+    why_now="The stock pulled back while orders held.",
+    management="Management says orders remain strong through next year.",
+    bear_case="Orders could be pulled forward; a slowdown would show up late.",
+    change_view="A cut to order guidance.",
+)
+BUY_REPORT = dict(
+    GOOD,
+    macro=[],
+    holdings_news=[],
+    items=[
+        BUY_PICK,
+        dict(GOOD["items"][0], ticker="EXA", thesis="Cheap.", not_picked="One source only."),
+    ],
+)
+
+
+def _buy_packet():
+    body = dict(
+        BODY,
+        run_date="2026-12-12",  # Saturday: the next contribution is December 15th
+        contribution={"window_open": False, "next_expected": "2026-12-15"},
+        portfolio={"names_this_period": 2},
+        candidates=[
+            dict(BODY["candidates"][0], pick_eligible=True),
+            dict(BODY["candidates"][0], ticker="EXA", name="Example A", pick_eligible=False),
+        ],
+    )
+    return Packet(body, packet_hash(body))
+
+
+def test_buy_run_is_a_pick_deep_dive_not_a_daily_report():
+    """Owner request 2026-12-12: the buy-candidates analysis isn't the daily report again."""
+    report = parse_report(json.dumps(BUY_REPORT), buy_run=True)
+    text = "\n".join(render(report, _buy_packet(), buy_run=True, on_demand=True))
+    assert text.startswith("**Buy candidates for the December 15th, 2026 contribution**")
+    assert "On-demand run, December 12th, 2026" in text
+    assert "window December 15th, 2026 to December 23rd, 2026" in text
+    assert "up to 2 picks" in text
+    for gone in ("Daily report", "**Market synopsis**", "**Holdings & watchlist news**"):
+        assert gone not in text
+    order = [
+        "**EXM** (Example Corp): Orders support growth",
+        "Why now: The stock pulled back",
+        "What management says: Management says orders",
+        "Evidence: Analysts turned more bullish.",
+        "Bear case: Orders could be pulled forward",
+        "Main risk: Supply constraints.",
+        "What would change the view: A cut to order guidance.",
+        "Portfolio fit: New position at 1%.",
+        "**Runners-up**",
+        "**EXA**: Cheap.",
+        "Not picked: One source only.",
+        "**Sources**",
+    ]
+    pos = [text.index(s) for s in order]
+    assert pos == sorted(pos)
+    scheduled = "\n".join(render(report, _buy_packet(), buy_run=True))
+    assert "Scheduled run, December 12th, 2026" in scheduled
+
+
+def test_synopsis_required_in_a_daily_report_only():
+    empty = json.dumps(dict(GOOD, macro=[]))
+    with pytest.raises(GeneratorError, match="macro"):
+        parse_report(empty)
+    assert parse_report(empty, buy_run=True).macro == []

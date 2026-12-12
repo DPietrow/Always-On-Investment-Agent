@@ -86,6 +86,25 @@ def test_recover_runs_missed_jobs_and_posts_digest(rt, monkeypatch):
         )
 
 
+def test_on_demand_buy_candidates_returns_the_posted_analysis(rt):
+    """Owner report 2026-12-12: given only tickers, the chat said it hadn't read the rationale."""
+    r = rt(at_et(FRI, 21))
+
+    def handler(ctx):
+        ctx.extra["run_id"] = ctx.conn.execute(
+            "INSERT INTO agent.runs (job_name, run_date, mode, prompt_version, model,"
+            " packet_hash, report_text, created_at) VALUES ('buy-candidates-chat', %s, 'live',"
+            " 'v9', 'm', 'h', %s, %s) RETURNING run_id",
+            (FRI, "**Buy candidates for the ...**\nWhy now: the pullback", at_et(FRI, 21)),
+        ).fetchone()[0]
+        ctx.conn.commit()
+
+    out = runner.on_demand_buy_candidates(r, handler)
+    assert (
+        out["report"].endswith("Why now: the pullback") and "full analysis" in out["about_report"]
+    )
+
+
 def test_on_demand_buy_candidates_capped_per_day(rt):
     from agent.generate.ledger import ON_DEMAND_BUY_JOB
 
