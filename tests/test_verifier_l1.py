@@ -90,6 +90,18 @@ def test_l1_v3_number_forms():
     assert _numbers("the 5m chart") == []  # lowercase m without a currency sign: not money
 
 
+def test_scale_words_in_any_case_and_trillions():
+    """Run 14 (2026-12-12): "$561 billion backlog" failed although a packet headline read
+    "$561 Billion Backlog"; the capitalised word wasn't read as a scale."""
+    from agent.evals.verifier_l1 import _matches, _numbers
+
+    headline = _numbers("Alphabet Stocks Fall 3.74% With a $561 Billion Backlog")
+    assert _matches(_numbers("there is a $561 billion backlog")[0], headline)
+    assert _numbers("a $0.5 trillion run rate and $2 Trillion") == [0.5e12, 2e12]
+    assert _numbers("$3.2 BILLION and 40 Million shares") == [3.2e9, 40e6]
+    assert _numbers("the 5m chart") == []  # unchanged: bare lowercase m isn't money
+
+
 def test_filing_table_units_scale_the_numbers_after_them():
     """Dec 8 live report: "Cloud operating income rose to $11.1B from $3.6B" came from a 10-Q
     table "(in millions)" listing 3,594 and 11,121; the unit note was ignored, so a correct

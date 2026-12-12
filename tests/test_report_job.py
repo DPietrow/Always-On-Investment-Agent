@@ -303,8 +303,9 @@ def test_on_demand_buy_candidates_post_in_chat_tagged(conn):
     )
     assert result.status == "success"
     assert {ch for ch, _ in deps.outbox.posts} == {"chat"}
-    assert "Buy candidates (on demand)" in deps.outbox.threads[0][1]
+    assert deps.outbox.threads == []  # the thread opens on the chat's summary instead
     posted = "\n".join(t for _, t in deps.outbox.posts)
+    assert "reply in the thread on my summary just below" in posted
     assert "**Buy candidates for the March 13th, 2026 contribution**" in posted  # 15th: a Sunday
     assert "On-demand run" in posted and "Daily report" not in posted
     assert conn.execute("SELECT job_name, model FROM agent.runs").fetchone() == (

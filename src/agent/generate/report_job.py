@@ -36,6 +36,20 @@ POST_ATTEMPTS = 3
 FOOTER = (
     "_Rate this report with 👍 or 👎 on any part. Questions: reply in the thread on this message._"
 )
+# The chat's on-demand run has no thread of its own: the thread opens on the chat's summary
+# just below it, where the owner reads on (owner request 2026-12-12).
+ON_DEMAND_FOOTER = (
+    "_Rate this analysis with 👍 or 👎 on any part. Questions: reply in the thread on my "
+    "summary just below._"
+)
+
+
+def thread_title(kind: str, job_name: str | None, day, run_id: int, simulated: bool) -> str:
+    tag = "[SIM] " if simulated else ""
+    title = "Buy candidates" if kind == "buy-candidates" else "Report"
+    if job_name == ON_DEMAND_BUY_JOB:
+        title = "Buy candidates (on demand)"
+    return f"{tag}{title} {day} · run {run_id}"
 
 
 @dataclass
@@ -155,7 +169,7 @@ def run_report(
         newsletter_missing=None if has_anchor else ANCHOR_NEWSLETTER,
         simulated=ctx.mode == "simulated",
         warning=None if l1.passed(checks) else l1.feedback(checks),
-        footer=FOOTER,
+        footer=ON_DEMAND_FOOTER if job_name == ON_DEMAND_BUY_JOB else FOOTER,
         buy_run=buy,
         on_demand=job_name == ON_DEMAND_BUY_JOB,
     )
@@ -197,11 +211,9 @@ def run_report(
         l1.store_scores(conn, run_id, checks, clock.now())
         conn.commit()
     try:
-        tag = "[SIM] " if ctx.mode == "simulated" else ""
-        title = "Buy candidates" if buy else "Report"
-        if job_name == ON_DEMAND_BUY_JOB:
-            title = "Buy candidates (on demand)"
-        posted = _post_with_retry(ctx, deps, parts, f"{tag}{title} {day} · run {run_id}", channel)
+        on_demand = job_name == ON_DEMAND_BUY_JOB
+        title = thread_title(kind, job_name, day, run_id, ctx.mode == "simulated")
+        posted = _post_with_retry(ctx, deps, parts, None if on_demand else title, channel)
     except OutboxError as e:
         _log(
             deps,

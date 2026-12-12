@@ -112,8 +112,11 @@ class Outbox(Protocol):
     def post(self, channel: Channel, text: str) -> str: ...
 
     def post_report(
-        self, parts: list[str], thread_name: str, channel: Channel = "daily_report"
-    ) -> PostResult: ...
+        self, parts: list[str], thread_name: str | None, channel: Channel = "daily_report"
+    ) -> PostResult:
+        """``thread_name`` None: no thread (the chat's on-demand run opens its thread on the
+        chat's own summary instead)."""
+        ...
 
     def post_in_thread(self, thread_id: str, text: str) -> str: ...
 
@@ -148,7 +151,7 @@ class DiscordOutbox:
         return msg["id"]
 
     def post_report(
-        self, parts: list[str], thread_name: str, channel: Channel = "daily_report"
+        self, parts: list[str], thread_name: str | None, channel: Channel = "daily_report"
     ) -> PostResult:
         cid = getattr(self.channels, channel)
         clean = [sanitize(p) for p in parts]  # validate everything before posting anything
@@ -158,6 +161,8 @@ class DiscordOutbox:
                 f"/channels/{cid}/messages", {"content": p, "allowed_mentions": {"parse": []}}
             )
             ids.append(msg["id"])
+        if thread_name is None:
+            return PostResult(ids, None)
         # the thread hangs off the LAST part: that's where the reader finishes, and its footer
         # says to reply there (owner feedback 2026-12-07)
         thread = self._post(
@@ -198,7 +203,7 @@ class FakeDiscord:
         return self._id()
 
     def post_report(
-        self, parts: list[str], thread_name: str, channel: Channel = "daily_report"
+        self, parts: list[str], thread_name: str | None, channel: Channel = "daily_report"
     ) -> PostResult:
         clean = [sanitize(p) for p in parts]
         self._maybe_fail()
@@ -206,6 +211,8 @@ class FakeDiscord:
         for p in clean:
             self.posts.append((channel, p))
             ids.append(self._id())
+        if thread_name is None:
+            return PostResult(ids, None)
         tid = self._id()
         self.threads.append((ids[-1], humanize_dates(thread_name)))
         return PostResult(ids, tid)

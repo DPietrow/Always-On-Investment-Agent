@@ -95,6 +95,54 @@ def msg(i, author=OWNER, content="hello", thread=None):
     return Incoming(str(i), CHAT, thread, author, content, T)
 
 
+def test_on_demand_run_thread_opens_on_the_chat_summary(setup):
+    """Owner request 2026-12-12: the run's thread hangs off the chat's summary of it, and a
+    question there gets the posted analysis as context."""
+    reader, run_id, _ = setup
+    buy = NS(
+        stop_reason="tool_use",
+        usage=USAGE,
+        model="claude-sonnet-5-5",
+        content=[NS(type="tool_use", id="b1", name="run_buy_candidates", input={})],
+    )
+    model, sent, opened = Model(buy, text("Picks: NUE and GOOG.")), Sent(), []
+
+    def buyer(check_only=False):
+        return {"status": "posted", "run_id": run_id, "thread_name": "Buy candidates 2026-03-13"}
+
+    def open_thread(channel_id, message_id, name):
+        opened.append((channel_id, message_id, name))
+        return THREAD + "9"
+
+    bot = BotCore(
+        OWNER,
+        reader,
+        LLMClient(model, "chat", True, 45.0),
+        SimClock(T),
+        sent,
+        buyer=buyer,
+        open_thread=open_thread,
+    )
+    bot.on_message(msg(20, content="run buy candidates now"))
+    summary_id = next(str(9000 + i + 1) for i, s in enumerate(sent.items) if "NUE" in s[1])
+    assert opened == [(CHAT, summary_id, "Buy candidates March 13th, 2026")]
+    assert sent.items[-1][0] == THREAD + "9" and f"run {run_id}" in sent.items[-1][1]
+    asked = Model(text("NUE because..."))
+    core(reader, asked, Sent()).on_message(msg(21, content="why NUE?", thread=THREAD + "9"))
+    assert "REPORT BODY" in asked.last[-1]["content"]
+    # no thread opener (tests, evals) or a question asked inside a thread: no thread, no error
+    plain = Sent()
+    BotCore(
+        OWNER,
+        reader,
+        LLMClient(Model(buy, text("ok")), "chat", True, 45.0),
+        SimClock(T),
+        plain,
+        buyer=buyer,
+    ).on_message(msg(22, content="again"))
+    assert all(w == CHAT for w, _ in plain.items)
+
+
 def test_strangers_are_ignored_and_not_stored(setup):
     reader, _, owner = setup
     model, sent = Model(), Sent()

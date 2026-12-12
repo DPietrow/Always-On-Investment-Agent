@@ -25,13 +25,14 @@ from psycopg.types.json import Jsonb
 from agent.generate.packet import Packet
 from agent.generate.report import DISCORD_LIMIT, Report, render
 
-VERSION = "l1-v4"  # v2: scaled figures, period labels; v3: US$, "over N days", signal ratios
+VERSION = "l1-v5"  # v2: scaled figures, period labels; v3: US$, "over N days", signal ratios
 # v4: filing tables' unit notes ("(in millions)") scale the numbers that follow them
+# v5: scale words in any case ("$561 Billion Backlog" in a headline) and trillions
 MAX_PARTS = 6
 NUMBER = re.compile(r"(?<![\w.])[-+]?\$?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?(%|x|bp)?(?![\w])")
 SCALED = re.compile(
     r"(?<![\w.])[-+]?((?:US|C|A)?\$)?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?"
-    r"(million|billion|thousand|mn|bn|M|B|K|m|b|k)(?![A-Za-z])"
+    r"((?i:trillion|million|billion|thousand|tn|mn|bn)|M|B|K|m|b|k)(?![A-Za-z])"
 )
 SCALE = {
     "thousand": 1e3,
@@ -42,6 +43,8 @@ SCALE = {
     "billion": 1e9,
     "bn": 1e9,
     "b": 1e9,
+    "trillion": 1e12,
+    "tn": 1e12,
 }
 UNIT_NOTE = re.compile(r"\bin (thousands|millions|billions)\b", re.I)
 PERIOD_LABEL = re.compile(
