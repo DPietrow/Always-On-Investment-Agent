@@ -226,6 +226,9 @@ class Reply:
     tools_used: list[str] = field(default_factory=list)
     retirements: list[tuple[int, str]] = field(default_factory=list)
     watch: list[tuple[int, str]] = field(default_factory=list)  # (change_id, ✅ message)
+    # an on-demand buy run posted during this answer: (run_id, thread name). The bot opens the
+    # run's thread on this answer (owner request 2026-12-12).
+    buy_run: tuple[int, str] | None = None
 
 
 def _block_text(blocks) -> str:
@@ -416,7 +419,10 @@ def respond(
                     if buyer is None:
                         raise ToolError("on-demand buy candidates are unavailable")
                     check = bool(dict(block.input).get("check_only", False))
-                    out = json.dumps(buyer(check_only=check), default=str)
+                    result = buyer(check_only=check)
+                    if result.get("run_id") and result.get("thread_name"):
+                        reply.buy_run = (result["run_id"], result["thread_name"])
+                    out = json.dumps(result, default=str)
                 elif block.name == FETCH_NAME:
                     if fetcher is None:
                         raise ToolError("document fetching is unavailable")

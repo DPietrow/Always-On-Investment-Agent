@@ -26,7 +26,7 @@ from agent.chat.tools import ToolContext
 from agent.clock import Clock
 from agent.evals import gate
 from agent.llm import LLMClient
-from agent.outbox import sanitize
+from agent.outbox import humanize_dates, sanitize
 from agent.schedule import checks
 
 CONFIRM = "✅"
@@ -74,6 +74,7 @@ class BotCore:
         buyer=None,
         watchlist_seed: list[str] | None = None,
         quote=None,
+        open_thread: Callable[[str, str, str], str] | None = None,
     ) -> None:
         self.owner_id, self.reader_dsn, self.llm, self.clock = owner_id, reader_dsn, llm, clock
         self.send, self.embedder = send, embedder
@@ -96,6 +97,8 @@ class BotCore:
         self.watchlist_seed = list(watchlist_seed or [])
         # live quotes for chat answers only (agent.chat.quote; never stored, never in reports)
         self.quote = quote
+        # (channel_id, message_id, name) -> thread_id; set by run_bot (None in tests: no thread)
+        self.open_thread = open_thread
 
     # -- storage ---------------------------------------------------------------------------
 
@@ -227,23 +230,45 @@ class BotCore:
             )
             if len(extras) == 1:  # one proposal: part of the answer (one message to ✅)
                 merged = reply.text.rstrip() + "\n\n" + extras[0]
-                self._say(
+                answer = self._say(
                     conn, where, m.channel_id, m.thread_id, run_id, merged, tag=_tag(extras[0])
                 )
             else:  # several: each needs its own message so each can get its own ✅
-                self._say(conn, where, m.channel_id, m.thread_id, run_id, reply.text)
+                answer = self._say(conn, where, m.channel_id, m.thread_id, run_id, reply.text)
                 for e in extras:
                     self._say(conn, where, m.channel_id, m.thread_id, run_id, e)
             conn.commit()
+            if reply.buy_run and not m.thread_id and answer:
+                self._open_run_thread(conn, m.channel_id, answer[-1], *reply.buy_run)
+                conn.commit()
         return reply
 
-    def _say(self, conn, where, channel_id, thread_id, run_id, text, tag: str = "") -> None:
+    def _open_run_thread(self, conn, channel_id, message_id, run_id: int, name: str) -> None:
+        """The on-demand run's thread hangs off the chat's summary of it (owner request
+        2026-12-12: the summary is where the owner reads on). Its first message links the
+        thread to the run, so questions there get the full analysis as context. Best effort:
+        without a thread the owner can still ask in #chat."""
+        if self.open_thread is None:
+            return
+        try:
+            tid = self.open_thread(channel_id, message_id, humanize_dates(name))
+            text = f"Questions about this analysis go here (run {run_id}); I have the full text."
+            sent = self.send(tid, sanitize(text))
+            self._store(conn, sent, channel_id, tid, run_id, "agent", text, self.clock.now())
+        except Exception as e:
+            conn.rollback()
+            _log_error("open_run_thread", e)
+
+    def _say(self, conn, where, channel_id, thread_id, run_id, text, tag: str = "") -> list[str]:
         """``tag`` ([memory #N] / [retire #N]): recorded on every chunk of a long message, so
-        the owner's ✅ counts on whichever part it lands."""
+        the owner's ✅ counts on whichever part it lands. Returns the sent message ids."""
+        ids = []
         for chunk in _chunks(text or "(no answer)"):
             sent = self.send(where, sanitize(chunk))
             body = chunk if (not tag or tag in chunk) else chunk + "\n" + tag
             self._store(conn, sent, channel_id, thread_id, run_id, "agent", body, self.clock.now())
+            ids.append(sent)
+        return ids
 
     def _ack(self, conn, message_id: str, item_id: int, what: str) -> None:
         """Say in the same channel/thread that the owner's ✅ or ❌ took effect (the chat model
@@ -502,7 +527,20 @@ def run_bot(cfg, core_factory: Callable[[Sender], BotCore], once: bool = False) 
         msg = await ch.send(text, allowed_mentions=discord.AllowedMentions.none())
         return str(msg.id)
 
+    def open_thread(channel_id: str, message_id: str, name: str) -> str:
+        fut = asyncio.run_coroutine_threadsafe(
+            _open_thread(channel_id, message_id, name), loop_ref["loop"]
+        )
+        return fut.result(timeout=60)
+
+    async def _open_thread(channel_id: str, message_id: str, name: str) -> str:
+        ch = client.get_channel(int(channel_id)) or await client.fetch_channel(int(channel_id))
+        msg = await ch.fetch_message(int(message_id))
+        thread = await msg.create_thread(name=name[:100], auto_archive_duration=1440)
+        return str(thread.id)
+
     core = core_factory(send)
+    core.open_thread = open_thread
 
     def incoming(msg) -> Incoming | None:
         parent = getattr(msg.channel, "parent_id", None)

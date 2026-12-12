@@ -379,9 +379,16 @@ def on_demand_buy_candidates(
     # The posted analysis itself, so the chat answers from it: with only tickers it told the
     # owner it hadn't read the rationale, then called the report the full rationale (owner
     # report 2026-12-12).
+    from agent.generate.report_job import thread_title
+
     return {
-        "status": "posted in #chat (with a thread for questions)",
+        "status": "posted in #chat; the thread for questions opens on your summary reply",
         "run_id": run_id,
+        "thread_name": thread_title(
+            "buy-candidates", ON_DEMAND_BUY_JOB, rt.clock.today(), run_id, False
+        )
+        if run_id
+        else None,
         "items": [{"ticker": t, "kind": k, "confidence": c} for t, k, c in picks],
         "report": row[0] if row else None,
         "about_report": "the full analysis exactly as posted: every pick's thesis, why now, "
