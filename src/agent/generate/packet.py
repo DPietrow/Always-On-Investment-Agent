@@ -20,12 +20,13 @@ from psycopg.types.json import Jsonb
 
 from agent.config import AppConfig
 from agent.generate.screen import ScreenResult, screen
+from agent.inbox.outlets import is_crypto
 from agent.inbox.retrieval import search
 from agent.schedule import calendar as cal
 
 # v2: portfolio checks (weights only); v3: independent_sources, pick_eligible; v4: market stories
-# v5: crypto news in the market stories
-PACKET_VERSION = 5
+# v5: crypto news in the market stories; v6: crypto newsletters (CoinDesk) share its limit
+PACKET_VERSION = 6
 MAX_CANDIDATES = 8
 MAX_EXCERPTS = 8
 EXCERPT_CHARS = 900
@@ -40,8 +41,9 @@ MIN_STORIES = 4  # single-outlet stories fill up to this many when few are corro
 STORY_EXCERPTS = 2
 STORY_CHARS = 600
 SEED_TYPES = ("market_news", "newsletter", "crypto_news")
-# Crypto outlets echo each other and the feed is large: a story only crypto news tells takes at
-# most this many slots (it still corroborates any story); the best covered one wins.
+# Crypto outlets echo each other and the feed is large: a story only crypto news (the feed or a
+# crypto outlet's newsletter, agent.inbox.outlets) tells takes at most this many slots (it still
+# corroborates any story); the best covered one wins.
 MAX_CRYPTO_STORIES = 1
 
 
@@ -257,7 +259,8 @@ def market_stories(conn, as_of: dt.datetime, since: dt.datetime) -> list[dict]:
     """The day's biggest market stories, for the synopsis.
 
     Seeds are chunks of the general news feed, the crypto feed and the newsletters in the
-    window (at most MAX_CRYPTO_STORIES stories told by crypto news alone). Two chunks
+    window (at most MAX_CRYPTO_STORIES stories told by crypto news alone, CoinDesk's
+    newsletters included). Two chunks
     tell the same story when their embeddings are within STORY_SIM; a story's weight is the
     number of distinct outlets telling it. Company news in the window corroborates a story (and
     can supply its second excerpt) but never starts one. Greedy leader grouping: the
@@ -298,7 +301,7 @@ def market_stories(conn, as_of: dt.datetime, since: dt.datetime) -> list[dict]:
             lead,
             *sorted((c for c in near[lead] if c in seeds and c not in taken), key=rank),
         ]
-        if all(info[m]["doc_type"] == "crypto_news" for m in members):
+        if all(is_crypto(info[m]["doc_type"], info[m]["source"]) for m in members):
             if crypto_only >= MAX_CRYPTO_STORIES:
                 continue
             crypto_only += 1

@@ -139,6 +139,14 @@ def sender_name(msg: dict) -> str:
     return name or addr or "unknown"
 
 
+def source_name(msg: dict) -> str:
+    """The document's source: the sender's outlet when its domain names one (all of CoinDesk's
+    newsletters are one outlet), else the sender's display name."""
+    from agent.inbox.outlets import outlet_for
+
+    return outlet_for(parseaddr(header(msg, "From"))[1]) or sender_name(msg)
+
+
 class GmailNewsletters:
     name = "gmail"
 
@@ -220,7 +228,7 @@ class GmailNewsletters:
             " known_at, title, trust_tier) VALUES (%s, %s, 'newsletter', %s, %s, %s, %s, 3)",
             (
                 raw_id,
-                f"gmail:{sender_name(msg)}",
+                f"gmail:{source_name(msg)}",
                 payload.available_at,
                 payload.available_at,
                 max(fetched_at, payload.available_at),
