@@ -7,7 +7,7 @@ import psycopg
 import pytest
 
 from agent.clock import at_et
-from agent.generate.packet import MIN_STORIES, market_since, market_stories
+from agent.generate.packet import MAX_CRYPTO_STORIES, MIN_STORIES, market_since, market_stories
 from agent.inbox.embed import EMBED_DIMS
 
 pytestmark = pytest.mark.db
@@ -116,3 +116,35 @@ def test_single_outlet_stories_only_fill_up_to_the_minimum(conn):
     stories = market_stories(conn, AS_OF, SINCE)
     assert len(stories) == MIN_STORIES
     assert stories[0]["excerpts"][0]["text"].startswith(f"S{MIN_STORIES + 2}.")  # newest first
+
+
+def test_crypto_news_corroborates_but_leads_at_most_one_story(conn):
+    h = lambda hour: at_et(D(2026, 3, 12), hour)  # noqa: E731
+    fed = _doc(conn, "market_news", "finnhub:Reuters", h(10), "Fed holds." + LONG, _vec(0))
+    fed_coin = _doc(
+        conn, "crypto_news", "finnhub:CoinDesk", h(11), "Fed and bitcoin." + LONG, _vec(0, 0.1)
+    )
+    # two crypto-only stories, each told by two crypto outlets: only the newer one gets a slot
+    btc = [
+        _doc(conn, "crypto_news", f"finnhub:{s}", h(12 + i), "BTC falls." + LONG, _vec(30, i / 10))
+        for i, s in enumerate(("CoinDesk", "Cointelegraph"))
+    ]
+    eth = [
+        _doc(conn, "crypto_news", f"finnhub:{s}", h(8 + i), "ETH upgrade." + LONG, _vec(40, i / 10))
+        for i, s in enumerate(("CoinDesk", "Decrypt"))
+    ]
+    oil = _doc(conn, "market_news", "finnhub:CNBC", h(9), "Oil falls." + LONG, _vec(10))
+    conn.commit()
+    stories = market_stories(conn, AS_OF, SINCE)
+    cites = [[e["cite"] for e in s["excerpts"]] for s in stories]
+    assert MAX_CRYPTO_STORIES == 1
+    by_lead = {s["excerpts"][0]["cite"]: s for s in stories}
+    # crypto news counts as an outlet for a general story
+    fed_story = next(s for s in stories if fed in [e["cite"] for e in s["excerpts"]])
+    assert fed_story["outlets"] == 2
+    assert {e["cite"] for e in fed_story["excerpts"]} == {fed, fed_coin}
+    assert sorted(btc) in [sorted(cs) for cs in cites]
+    assert len(by_lead) == len(stories) == 3
+    flat = {c for cs in cites for c in cs}
+    assert not flat & set(eth)  # the second crypto-only story is left out
+    assert [oil] in cites  # single-outlet general news still fills

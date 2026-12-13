@@ -107,6 +107,9 @@ class UniverseConfig(_Strict):
         ]
     )
     discovery_top_n: int = Field(default=10, ge=0, le=50)
+    # Finnhub's crypto news feed (owner request 2026-12-12): market context and crypto-linked
+    # stocks only; crypto itself is outside the investment policy.
+    crypto_news: bool = False
 
     @property
     def tickers(self) -> list[str]:

@@ -7,6 +7,9 @@ Point-in-time rules (conservative; documented in PROGRESS.md):
 * market news (owner request 2026-12-07, the report's market synopsis): the general feed
   (``/news?category=general``, the latest ~100 headlines, no history), live runs only. Stored
   as doc_type ``market_news`` with no ticker label; the text pipeline tags what it names.
+* crypto news (owner request 2026-12-12, off unless ``universe.crypto_news``): the same feed's
+  crypto category, live runs only, stored as doc_type ``crypto_news`` (no ticker label). Context
+  for the market and for crypto-linked stocks; crypto itself is outside the investment policy.
 * recommendation trends: monthly periods before the current month are treated as historical
   snapshots (as_of = period); the current period is snapshotted daily (as_of = today).
 * earnings surprises: visible from min(fetch time, quarter end + 60 days).
@@ -67,9 +70,10 @@ class FinnhubSource:
         http: HttpClient,
         start: dt.date,
         end: dt.date | None = None,
+        crypto: bool = False,
     ) -> None:
         self.tickers, self.token, self.http = list(tickers), token, http
-        self.start, self.end = start, end
+        self.start, self.end, self.crypto = start, end, crypto
         self.skipped: list[str] = []
 
     def bind(self, conn: psycopg.Connection) -> None:
@@ -115,6 +119,8 @@ class FinnhubSource:
             yield from self._calendar(t, today, fetched_at, meta)
         if self.end is None or self.end >= clock.today():  # the feed has no history
             yield from self._market_news(today, meta)
+            if self.crypto:
+                yield from self._market_news(today, meta, "crypto")
 
     # --- helpers -------------------------------------------------------------------------
 
@@ -143,18 +149,23 @@ class FinnhubSource:
                 meta={**meta, "ticker": t},
             )
 
-    def _market_news(self, today: dt.date, meta: dict) -> Iterator[Payload]:
-        items = self._get("/news", category="general")
+    def _market_news(
+        self, today: dt.date, meta: dict, category: str = "general"
+    ) -> Iterator[Payload]:
+        items = self._get("/news", category=category)
         if not isinstance(items, list):
-            raise SourceError("finnhub: general news is not a list")
+            raise SourceError(f"finnhub: {category} news is not a list")
+        prefix, kind = (
+            ("crypto", "crypto_news") if category == "crypto" else ("market", "market_news")
+        )
         for item in items:
             if not {"id", "datetime", "headline"} <= item.keys():
-                raise SourceError("finnhub: general news item missing keys")
+                raise SourceError(f"finnhub: {category} news item missing keys")
             yield Payload(
                 self.name,
-                f"market:{item['id']}",
+                f"{prefix}:{item['id']}",
                 from_unix(item["datetime"]),
-                {"kind": "market_news", "item": {k: v for k, v in item.items() if k != "related"}},
+                {"kind": kind, "item": {k: v for k, v in item.items() if k != "related"}},
                 url=item.get("url"),
                 watermark=today.isoformat(),
                 meta=meta,
@@ -214,8 +225,8 @@ class FinnhubSource:
         fetched_at = dt.datetime.fromisoformat(payload.meta["fetched_at"])
         if kind == "news":
             self._norm_news(conn, raw_id, payload, fetched_at)
-        elif kind == "market_news":
-            self._norm_news(conn, raw_id, payload, fetched_at, doc_type="market_news")
+        elif kind in ("market_news", "crypto_news"):
+            self._norm_news(conn, raw_id, payload, fetched_at, doc_type=kind)
         elif kind == "calendar":
             r, t = payload.body["row"], payload.body["ticker"]
             conn.execute(
@@ -268,7 +279,7 @@ class FinnhubSource:
             ),
         ).fetchone()[0]
         t = payload.meta.get("ticker")
-        if t is None:  # market news: no feed label
+        if t is None:  # market and crypto news: no feed label
             return
         conn.execute(
             "INSERT INTO text.doc_tickers (doc_id, ticker, relevance) VALUES (%s, %s, %s)"

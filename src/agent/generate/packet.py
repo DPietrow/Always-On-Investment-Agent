@@ -24,7 +24,8 @@ from agent.inbox.retrieval import search
 from agent.schedule import calendar as cal
 
 # v2: portfolio checks (weights only); v3: independent_sources, pick_eligible; v4: market stories
-PACKET_VERSION = 4
+# v5: crypto news in the market stories
+PACKET_VERSION = 5
 MAX_CANDIDATES = 8
 MAX_EXCERPTS = 8
 EXCERPT_CHARS = 900
@@ -38,7 +39,10 @@ MAX_STORIES = 8
 MIN_STORIES = 4  # single-outlet stories fill up to this many when few are corroborated
 STORY_EXCERPTS = 2
 STORY_CHARS = 600
-SEED_TYPES = ("market_news", "newsletter")
+SEED_TYPES = ("market_news", "newsletter", "crypto_news")
+# Crypto outlets echo each other and the feed is large: a story only crypto news tells takes at
+# most this many slots (it still corroborates any story); the best covered one wins.
+MAX_CRYPTO_STORIES = 1
 
 
 @dataclass(frozen=True)
@@ -227,7 +231,7 @@ WITH pool AS (
            d.available_at, d.cluster_id, d.trust_tier
     FROM text.chunks c JOIN text.documents d USING (doc_id)
     WHERE d.available_at > %(since)s AND d.available_at <= %(as_of)s
-      AND d.doc_type IN ('market_news', 'newsletter', 'news')
+      AND d.doc_type IN ('market_news', 'newsletter', 'crypto_news', 'news')
       AND c.embedding IS NOT NULL AND length(c.body) >= %(min_chars)s
 )
 """
@@ -252,7 +256,8 @@ WHERE s.doc_type = ANY(%(seeds)s)
 def market_stories(conn, as_of: dt.datetime, since: dt.datetime) -> list[dict]:
     """The day's biggest market stories, for the synopsis.
 
-    Seeds are chunks of the general news feed and the newsletters in the window. Two chunks
+    Seeds are chunks of the general news feed, the crypto feed and the newsletters in the
+    window (at most MAX_CRYPTO_STORIES stories told by crypto news alone). Two chunks
     tell the same story when their embeddings are within STORY_SIM; a story's weight is the
     number of distinct outlets telling it. Company news in the window corroborates a story (and
     can supply its second excerpt) but never starts one. Greedy leader grouping: the
@@ -285,6 +290,7 @@ def market_stories(conn, as_of: dt.datetime, since: dt.datetime) -> list[dict]:
 
     taken: set[int] = set()
     stories = []
+    crypto_only = 0
     for lead in sorted(seeds, key=rank):
         if lead in taken:
             continue
@@ -292,6 +298,10 @@ def market_stories(conn, as_of: dt.datetime, since: dt.datetime) -> list[dict]:
             lead,
             *sorted((c for c in near[lead] if c in seeds and c not in taken), key=rank),
         ]
+        if all(info[m]["doc_type"] == "crypto_news" for m in members):
+            if crypto_only >= MAX_CRYPTO_STORIES:
+                continue
+            crypto_only += 1
         taken.update(members)
         told_by = set().union(*(outlets[m] for m in members))
         corroborating = sorted((c for c in near[lead] if c not in seeds), key=newest)
