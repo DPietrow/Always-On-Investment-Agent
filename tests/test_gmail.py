@@ -195,3 +195,22 @@ def test_account_mail_is_skipped_before_the_raw_store():
     payloads = list(src.fetch(None, SimClock(at_et(D(2026, 3, 2), 8, 40))))
     assert [p.external_id for p in payloads] == ["msg:m1"]
     assert src.skipped_account_mail == 1
+
+
+def test_an_outlets_newsletters_share_one_source():
+    from agent.inbox.outlets import is_crypto, outlet_for
+    from agent.inbox.sources.gmail import sender_name, source_name
+
+    def msg(sender):
+        return {"payload": {"headers": [{"name": "From", "value": sender}]}}
+
+    advisors = msg("Crypto for Advisors <newsletters@coindesk.com>")
+    assert source_name(advisors) == "CoinDesk"  # one outlet, whatever the newsletter's name
+    assert sender_name(advisors) == "Crypto for Advisors"  # the chunk header keeps it
+    assert source_name(msg("CoinDesk <news@email.coindesk.com>")) == "CoinDesk"
+    assert source_name(msg("Axios Markets <markets@axios.com>")) == "Axios Markets"
+    assert outlet_for("x@notcoindesk.com") is None
+    assert is_crypto("newsletter", "gmail:CoinDesk")
+    assert is_crypto("crypto_news", "finnhub:Cointelegraph")
+    assert not is_crypto("newsletter", "gmail:Axios Markets")
+    assert not is_crypto("market_news", "finnhub:CoinDesk")  # the general feed stays general

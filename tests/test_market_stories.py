@@ -148,3 +148,22 @@ def test_crypto_news_corroborates_but_leads_at_most_one_story(conn):
     flat = {c for cs in cites for c in cs}
     assert not flat & set(eth)  # the second crypto-only story is left out
     assert [oil] in cites  # single-outlet general news still fills
+
+
+def test_coindesk_newsletters_share_the_crypto_limit(conn):
+    h = lambda hour: at_et(D(2026, 3, 12), hour)  # noqa: E731
+    feed = [
+        _doc(conn, "crypto_news", f"finnhub:{s}", h(12 + i), "BTC falls." + LONG, _vec(30, i / 10))
+        for i, s in enumerate(("CoinDesk", "Cointelegraph"))
+    ]
+    letter = [
+        _doc(conn, "newsletter", "gmail:CoinDesk", h(8 + i), "ETF flows." + LONG, _vec(40, i / 10))
+        for i in range(2)
+    ]
+    fed = _doc(conn, "newsletter", "gmail:Axios Markets", h(9), "Fed holds." + LONG, _vec(0))
+    conn.commit()
+    cites = [[e["cite"] for e in s["excerpts"]] for s in market_stories(conn, AS_OF, SINCE)]
+    flat = {c for cs in cites for c in cs}
+    assert set(feed) <= flat  # the best covered crypto-only story keeps its slot
+    assert not flat & set(letter)  # a second one, from CoinDesk's newsletters, does not
+    assert [fed] in cites
