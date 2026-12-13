@@ -27,7 +27,9 @@ from agent.inbox.tagging import (
 from agent.jobs import JobContext, run_job
 
 JOB = "index-text"
-NEWS_TYPES = ("news", "market_news")  # Finnhub company news; the general market feed
+# Finnhub company news; the general market feed; its crypto feed
+NEWS_TYPES = ("news", "market_news", "crypto_news")
+FEED_LABELS = {"market_news": "Market", "crypto_news": "Crypto"}
 
 
 @dataclass
@@ -55,7 +57,7 @@ def document_chunks(row: dict) -> tuple[str, list[chunking.Chunk]]:
     if doc_type in NEWS_TYPES:
         item = body["item"]
         text = f"{item['headline']}\n\n{item.get('summary') or ''}"
-        label = "Market" if doc_type == "market_news" else ticker
+        label = FEED_LABELS.get(doc_type, ticker)
         return text, chunking.chunk_news(label, date, item["headline"], item.get("summary", ""))
     if doc_type == "newsletter":
         text = clean_text(message_html(body))

@@ -49,6 +49,7 @@ universe:
   # FRED series: 10Y-2Y spread, CPI, fed funds, initial claims, retail sales, HY spread.
   fred_series: [T10Y2Y, CPIAUCSL, FEDFUNDS, ICSA, RSAFS, BAMLH0A0HYM2]
   history_start: 2023-01-01        # earliest date for backfills
+  crypto_news: false               # Finnhub's crypto news feed (market context only)
 
 # Investment policy (project plan Section 1). Owner decisions: change only with owner approval.
 policy:

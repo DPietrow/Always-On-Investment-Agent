@@ -53,6 +53,20 @@ MARKET_NEWS = [
     },
 ]
 
+CRYPTO_NEWS = [
+    {
+        "id": 8001,
+        "datetime": int(at_et(D(2026, 3, 13), 6).timestamp()),
+        "category": "crypto",
+        "headline": "Bitcoin slides as spot ETF outflows grow",
+        "related": "",
+        "source": "CoinDesk",
+        "summary": "Bitcoin fell 6% overnight.",
+        "url": "https://news.example.test/c1",
+        "image": "",
+    },
+]
+
 
 def _routes(ticker):
     return {
@@ -124,8 +138,9 @@ def _routes(ticker):
 def _handler(request):
     assert request.headers["X-Finnhub-Token"] == "test-token"
     if request.url.path == "/api/v1/news":  # the general market feed (no symbol)
-        assert request.url.params["category"] == "general"
-        return httpx.Response(200, json=MARKET_NEWS)
+        category = request.url.params["category"]
+        assert category in ("general", "crypto")
+        return httpx.Response(200, json=MARKET_NEWS if category == "general" else CRYPTO_NEWS)
     if request.url.params["symbol"] == "FUNDX":  # free tier: no access for this symbol
         return httpx.Response(403, json={"error": "You don't have access to this resource."})
     return httpx.Response(200, json=_routes(request.url.params["symbol"])[request.url.path])
@@ -155,9 +170,9 @@ def ctx(migrated_dsn):
         yield JobContext(c, SimClock(NOW), "simulated")
 
 
-def _source(ctx, tickers=("AAA", "BBB", "ETF")):
+def _source(ctx, tickers=("AAA", "BBB", "ETF"), crypto=False):
     http = HttpClient("finnhub", transport=httpx.MockTransport(_handler), clock=ctx.clock)
-    return FinnhubSource(list(tickers), "test-token", http, D(2026, 1, 1))
+    return FinnhubSource(list(tickers), "test-token", http, D(2026, 1, 1), crypto=crypto)
 
 
 def test_news_stored_once_and_linked_to_both_tickers(ctx):
@@ -204,6 +219,50 @@ def test_market_news_is_stored_without_a_ticker_label_live_only(ctx):
     past = FinnhubSource(["AAA"], "test-token", http, D(2026, 1, 1), D(2026, 2, 1))
     assert ingest(past, ctx).status == "success"
     assert ctx.conn.execute(n).fetchone()[0] == 0
+
+
+def test_crypto_news_only_when_switched_on_live_only(ctx):
+    n = "SELECT count(*) FROM text.documents WHERE doc_type = 'crypto_news'"
+    ingest(_source(ctx, ["AAA"]), ctx)  # off by default: the crypto feed is never asked
+    assert ctx.conn.execute(n).fetchone()[0] == 0
+    assert ingest(_source(ctx, ["AAA"], crypto=True), ctx).status == "success"
+    rows = ctx.conn.execute(
+        "SELECT d.title, d.source, d.available_at, d.trust_tier,"
+        " (SELECT count(*) FROM text.doc_tickers t WHERE t.doc_id = d.doc_id)"
+        " FROM text.documents d WHERE d.doc_type = 'crypto_news'"
+    ).fetchall()
+    assert rows == [
+        (
+            "Bitcoin slides as spot ETF outflows grow",
+            "finnhub:CoinDesk",
+            at_et(D(2026, 3, 13), 6),
+            2,
+            0,
+        )
+    ]
+    # the general feed is unchanged by the switch
+    q = "SELECT count(*) FROM text.documents WHERE doc_type = 'market_news'"
+    assert ctx.conn.execute(q).fetchone()[0] == 2
+    ingest(_source(ctx, ["AAA"], crypto=True), ctx)  # a rerun stores nothing new
+    assert ctx.conn.execute(n).fetchone()[0] == 1
+    # a backfill window in the past never asks the feed (it has no history)
+    http = HttpClient("finnhub", transport=httpx.MockTransport(_handler), clock=ctx.clock)
+    past = FinnhubSource(["AAA"], "test-token", http, D(2026, 1, 1), D(2026, 2, 1), crypto=True)
+    assert not [p for p in past.fetch(None, ctx.clock) if p.body["kind"] == "crypto_news"]
+
+
+def test_crypto_news_chunks_are_labelled_crypto():
+    from agent.inbox.index import document_chunks
+
+    row = {
+        "payload": {"kind": "crypto_news", "item": CRYPTO_NEWS[0]},
+        "tickers": None,
+        "published_at": at_et(D(2026, 3, 13), 6),
+        "doc_type": "crypto_news",
+        "title": CRYPTO_NEWS[0]["headline"],
+    }
+    _, chunks = document_chunks(row)
+    assert [c.header for c in chunks] == ["[Crypto | Finnhub | 2026-03-13]"]
 
 
 def test_market_news_chunks_are_labelled_market():

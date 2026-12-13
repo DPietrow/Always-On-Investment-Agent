@@ -68,4 +68,5 @@ def _finnhub(cfg, clock, start, end):
         http,
         start or cfg.universe.history_start,
         end,
+        crypto=cfg.universe.crypto_news,
     )
