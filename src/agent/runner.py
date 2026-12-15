@@ -109,8 +109,18 @@ def _index(rt: Runtime, ctx: JobContext) -> None:
     judge = SubjectJudge(AnthropicLLM(), ctx.conn, rt.clock)
     index_documents(ctx.conn, Embedder(), uni, resolver, limit=2000, judge=judge)
     cluster_documents(ctx.conn)
-    compute_all(ctx.conn, rt.cfg.universe.tickers, rt.clock.now())
+    now = rt.clock.now()
+    compute_all(ctx.conn, signal_tickers(ctx.conn, rt.cfg, now), now)
     ctx.conn.commit()
+
+
+def signal_tickers(conn, cfg, as_of: dt.datetime) -> list[str]:
+    """Every ticker the candidate screen ranks: config tickers plus the discovery universe.
+    Signals for the config tickers alone (until 2026-12-15) left discovery names scoring on
+    beta and volatility only, so the one watchlist stock that passed (AAPL) led every run."""
+    from agent.inbox.discovery import expand
+
+    return expand(conn, cfg.universe.tickers, as_of, cfg.universe.discovery_top_n)
 
 
 def _pipeline(rt: Runtime, ctx: JobContext, sources: tuple[str, ...]) -> str | None:
