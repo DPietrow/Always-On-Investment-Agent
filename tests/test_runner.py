@@ -131,3 +131,20 @@ def test_on_demand_buy_candidates_capped_per_day(rt):
             ).fetchone()[0]
             == 3
         )
+
+
+@pytest.mark.db
+def test_signals_cover_the_discovery_universe(migrated_dsn):
+    """The screen ranks config tickers plus ETF top holdings; signals must cover all of them."""
+    cfg = NS(universe=NS(tickers=["SPY", "AAPL"], discovery_top_n=2))
+    with psycopg.connect(migrated_dsn) as c:
+        c.execute("DELETE FROM core.universe_members WHERE etf = 'XLZ'")
+        for rank, t in enumerate(("ZZNA", "ZZNB", "ZZNC"), 1):
+            c.execute(
+                "INSERT INTO core.universe_members (etf, reporting_period, ticker, rank,"
+                " available_at) VALUES ('XLZ', '2026-09-30', %s, %s, '2026-11-01')",
+                (t, rank),
+            )
+        got = runner.signal_tickers(c, cfg, at_et(dt.date(2026, 12, 15), 6))
+        c.rollback()
+    assert got[:2] == ["SPY", "AAPL"] and {"ZZNA", "ZZNB"} <= set(got) and "ZZNC" not in got

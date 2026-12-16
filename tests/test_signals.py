@@ -158,3 +158,59 @@ def test_theme_counts_only_visible_transcripts(conn):
 def test_themes_file_loads():
     themes = signals.load_themes()
     assert "grid-power-shortage" in themes and all(themes.values())
+
+
+def test_a_phrase_that_loses_an_edge_word_is_skipped(conn):
+    t = at_et(D(2026, 3, 2), 18)
+    _doc(conn, "10-K", t, _vec(1), "10-K", "AAA", "Trade policy and trade receivables.")
+    _doc(
+        conn,
+        "call",
+        t,
+        _vec(2),
+        "transcript",
+        "BBB",
+        "Shoppers are trading down to cheaper brands.",
+    )
+    assert signals.usable_phrases(conn, ["trade down", "pass through costs"]) == [
+        "pass through costs"  # a stopword inside keeps its gap
+    ]
+    signals.theme_counts(
+        conn,
+        ["AAA", "BBB"],
+        at_et(D(2026, 3, 10), 18),
+        {"consumer-trade-down": ["trade down", "trading down to cheaper"]},
+    )
+    rows = conn.execute(
+        "SELECT ticker FROM agent.signals WHERE signal_type='theme:consumer-trade-down'"
+    ).fetchall()
+    assert rows == [("BBB",)]  # "trade" alone no longer counts
+
+
+def test_theme_phrases_keep_their_edge_words(conn):
+    for slug, phrases in signals.load_themes().items():
+        assert signals.usable_phrases(conn, phrases) == phrases, slug
+
+
+def test_a_lapsed_signal_is_written_as_zero(conn):
+    t0, t1 = at_et(D(2026, 3, 2), 18), at_et(D(2026, 3, 3), 18)
+    _doc(conn, "call", t0, _vec(1), "transcript", "AAA", "We see a power shortage.")
+    themes = {"grid-power-shortage": ["power shortage"]}
+    signals.theme_counts(conn, ["AAA"], t0, themes)
+    signals._upsert(conn, "AAA", "insider_net_buying", 50000.0, t0)
+    signals._upsert(conn, "XLU", "macro_tailwind", 1, t0)
+    signals._upsert(conn, "AAA", "analyst_sentiment_change", 0.1, t0)
+    conn.execute("TRUNCATE text.documents CASCADE")  # the mention leaves the window
+    signals.theme_counts(conn, ["AAA"], t1, themes)
+    assert signals.clear_lapsed(conn, ["AAA"], t1) == 3
+    latest = dict(
+        conn.execute(
+            "SELECT DISTINCT ON (ticker, signal_type) ticker || ':' || signal_type, value"
+            " FROM agent.signals ORDER BY ticker, signal_type, as_of DESC"
+        ).fetchall()
+    )
+    assert float(latest["AAA:theme:grid-power-shortage"]) == 0
+    assert float(latest["AAA:insider_net_buying"]) == 0
+    assert float(latest["XLU:macro_tailwind"]) == 0
+    assert float(latest["AAA:analyst_sentiment_change"]) == 0.1  # not a lapsing signal
+    assert signals.clear_lapsed(conn, ["AAA"], t1) == 0  # zeros are not rewritten

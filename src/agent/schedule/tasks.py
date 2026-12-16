@@ -22,6 +22,17 @@ from agent.schedule import jobs as J
 NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 FOLDER = "\\InvestmentAgent\\"
 WAKE_HOURS = range(5, 10)  # 05:00-09:59: wake the PC for the morning pipeline
+# Recovery runs missed jobs inline, one after another, so its limit must cover the chain it
+# exists for: an evening outage means ingest-evening, then the morning jobs, then the report.
+# A flat 2 h limit killed it mid-ingest-evening (~2.5 h) on Dec 15 2026.
+RECOVER_CHAIN = ("ingest-evening", "ingest-morning", "newsletter-poll", "report")
+
+
+def recover_limit(jobs: tuple[J.JobSpec, ...] = J.JOBS) -> dt.timedelta:
+    deadlines = {s.name: s.deadline for s in jobs}
+    return sum((deadlines[n] for n in RECOVER_CHAIN), dt.timedelta())
+
+
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 ANCHOR = dt.date(2026, 1, 1)
 RESUME_QUERY = (
@@ -201,7 +212,7 @@ def task_defs(repo: Path, jobs: tuple[J.JobSpec, ...] = J.JOBS) -> list[TaskDef]
             command=exe,
             arguments="run recover",
             workdir=str(repo),
-            time_limit="PT2H",
+            time_limit=_iso_duration(recover_limit(jobs)),
         )
     )
     return out

@@ -1,5 +1,6 @@
 """P5.5: Task Scheduler XML for every job, the bot and recovery."""
 
+import datetime as dt
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +28,7 @@ def test_wake_and_limits():
     bot = defs["bot"].xml()
     assert "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>" in bot and "<RestartOnFailure>" in bot
     rec = defs["recover"].xml()
+    assert "<ExecutionTimeLimit>PT12H</ExecutionTimeLimit>" in rec
     assert "BootTrigger" in rec and "Power-Troubleshooter" in rec and "LogonTrigger" in rec
 
 
@@ -85,3 +87,14 @@ def test_task_scheduler_accepts_every_definition(tmp_path):
     ).stdout.split()
     assert len(out) == 2 * len(paths)
     assert all(v == "1" for v in out[1::2])  # password logon: runs while logged off
+
+
+def test_recover_outlasts_the_chain_it_runs_inline():
+    """Dec 15 2026: a 2 h limit killed recovery inside ingest-evening (~2.5 h). Its limit
+    covers every deadline on the way to the day's report, so a job can't be cut off by it."""
+    deadline = {s.name: s.deadline for s in J.JOBS}
+    assert tasks.recover_limit() == sum(
+        (deadline[n] for n in ("ingest-evening", "ingest-morning", "newsletter-poll", "report")),
+        dt.timedelta(),
+    )
+    assert tasks.recover_limit() >= deadline["ingest-evening"] + deadline["report"]

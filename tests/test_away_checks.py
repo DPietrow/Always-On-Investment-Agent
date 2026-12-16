@@ -70,6 +70,9 @@ def _run(conn, job, at, status, error=None):
 
 
 OLLAMA_DOWN = "ConnectionError: Failed to connect to Ollama. Please check that Ollama is running"
+OLLAMA_BROKEN = (  # Dec 16 2026, verbatim shape
+    "ResponseError: error starting llama-server: llama-server binary not found (checked: C:\\"
+)
 
 
 @pytest.mark.db
@@ -107,10 +110,32 @@ def test_unknown_error_is_quoted_and_ollama_not_probed(conn):
     assert "Likely cause" not in alert and probed == []
 
 
+@pytest.mark.db
+def test_alert_says_ollama_answers_but_cannot_embed(conn):
+    _run(conn, "newsletter-poll", at_et(FRI, 8, 10), "failed", OLLAMA_BROKEN)
+    _run(conn, "report", at_et(FRI, 8, 30), "failed", OLLAMA_BROKEN)
+    probes = checks.Probes(
+        ollama_up=lambda: True,
+        ollama_embed_error=lambda: "HTTP 500: error starting llama-server",
+    )
+    alert = checks.missing_report_alert(conn, NOW, probes)
+    assert "couldn't load the embedding model (a broken Ollama install)" in alert
+    assert "Ollama answers now but still can't embed (HTTP 500: error starting" in alert
+    assert "reinstall Ollama" in alert and "Ollama is up" not in alert
+
+
+@pytest.mark.db
+def test_alert_says_ollama_recovered(conn):
+    _run(conn, "report", at_et(FRI, 8, 30), "failed", OLLAMA_DOWN)
+    probes = checks.Probes(ollama_up=lambda: True, ollama_embed_error=lambda: None)
+    assert "Ollama is up and embedding now." in checks.missing_report_alert(conn, NOW, probes)
+
+
 @pytest.mark.parametrize(
     ("error", "cause"),
     [
         (OLLAMA_DOWN, "Ollama"),
+        (OLLAMA_BROKEN, "broken Ollama install"),
         ("BudgetExceeded: monthly LLM budget reached", "budget"),
         ("anthropic.APIConnectionError: Connection error.", "Anthropic API"),
         ("psycopg.OperationalError: connection to server failed", "database"),

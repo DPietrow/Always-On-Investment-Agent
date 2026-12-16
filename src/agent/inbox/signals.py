@@ -17,8 +17,10 @@ import datetime as dt
 from pathlib import Path
 
 import psycopg
+import structlog
 import yaml
 
+log = structlog.get_logger()
 THEMES_FILE = Path(__file__).resolve().parents[3] / "themes.yaml"
 INSIDER_DAYS = 90
 THEME_DAYS = 90
@@ -152,13 +154,36 @@ def load_themes(path: Path = THEMES_FILE) -> dict[str, list[str]]:
     return yaml.safe_load(path.read_text(encoding="utf-8"))["themes"]
 
 
+def usable_phrases(conn, phrases) -> list[str]:
+    """Phrases whose first and last words survive English stopword removal. Postgres drops a
+    stopword at a phrase's edge, so "trade down" became plain "trade" and matched every filing
+    that mentions trade (2026-12-15); a stopword inside a phrase keeps its gap and is fine."""
+    out = []
+    for p in phrases:
+        words = _lexemes(p)
+        if not words:
+            continue
+        edges = conn.execute(
+            "SELECT to_tsvector('english', %s) <> '', to_tsvector('english', %s) <> ''",
+            (words[0], words[-1]),
+        ).fetchone()
+        if all(edges):
+            out.append(p)
+        else:
+            log.warning("signals.theme_phrase_skipped", phrase=p)
+    return out
+
+
 def theme_counts(
     conn, tickers, as_of: dt.datetime, themes: dict[str, list[str]] | None = None
 ) -> int:
     themes = themes or load_themes()
     n = 0
     for slug, phrases in themes.items():
-        query = " | ".join(f"({' <-> '.join(_lexemes(p))})" for p in phrases if _lexemes(p))
+        phrases = usable_phrases(conn, phrases)
+        if not phrases:
+            continue
+        query = " | ".join(f"({' <-> '.join(_lexemes(p))})" for p in phrases)
         rows = conn.execute(
             """
             SELECT t.ticker, count(*), array_agg(c.chunk_id)
@@ -186,10 +211,35 @@ def _lexemes(phrase: str) -> list[str]:
     return [w for w in re.findall(r"[a-z0-9]+", phrase.lower()) if w]
 
 
+# Signals written only when present: when one lapses (no insider trade left in the window, no
+# theme mention, no macro rule firing) nothing new is written, and readers kept the last value
+# (themes and insiders for 45 days, a sector tailwind for good). clear_lapsed writes the zero.
+CLEAR_LAPSED = """
+WITH latest AS (
+    SELECT DISTINCT ON (ticker, signal_type) ticker, signal_type, value, as_of
+    FROM agent.signals
+    WHERE (signal_type IN ('insider_net_buying', 'macro_tailwind') OR signal_type LIKE 'theme:%%')
+      AND available_at <= %(as_of)s
+      AND (ticker = ANY(%(tickers)s) OR signal_type = 'macro_tailwind')
+    ORDER BY ticker, signal_type, as_of DESC)
+INSERT INTO agent.signals (ticker, signal_type, value, as_of, available_at, evidence_ids)
+SELECT ticker, signal_type, 0, %(as_of)s, %(as_of)s, '{}' FROM latest
+WHERE as_of < %(as_of)s AND value <> 0
+ON CONFLICT (ticker, signal_type, as_of) DO NOTHING
+"""
+
+
+def clear_lapsed(conn, tickers, as_of: dt.datetime) -> int:
+    """Write 0 at ``as_of`` for every lapsing signal whose latest earlier value is nonzero and
+    that this run did not write (the given tickers, plus every sector ETF for macro)."""
+    return conn.execute(CLEAR_LAPSED, {"as_of": as_of, "tickers": list(tickers)}).rowcount
+
+
 def compute_all(conn: psycopg.Connection, tickers, as_of: dt.datetime) -> dict[str, int]:
     return {
         "insider_net_buying": insider_net_buying(conn, tickers, as_of),
         "analyst": analyst_sentiment(conn, tickers, as_of),
         "macro_tailwind": macro_tailwinds(conn, as_of),
         "themes": theme_counts(conn, tickers, as_of),
+        "lapsed": clear_lapsed(conn, tickers, as_of),
     }
