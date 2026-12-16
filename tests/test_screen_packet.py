@@ -259,3 +259,35 @@ def test_generator_prompt_sizes_picks_and_keeps_runners_up():
     text = load_prompt("generator").text
     assert "portfolio.names_this_period" in text and "runners-up" in text
     assert "never fewer picks or watch items" in text
+
+
+# ------------------------------------------- single-stock run (owner request 2026-12-16)
+
+
+@pytest.mark.db
+def test_focus_packet_holds_only_the_named_stock_with_its_screen_and_rank(conn_with_universe):
+    c = conn_with_universe
+    cfg = SimpleNamespace(
+        universe=SimpleNamespace(tickers=["SPY", "EXM", "HOT"], benchmarks=["SPY"]),
+        policy=POLICY,
+    )
+    p = build_packet(c, cfg, FakeEmbedder(), AS_OF, D(2026, 3, 13), focus="EXM")
+    assert [x["ticker"] for x in p.body["candidates"]] == ["EXM"]
+    f = p.body["focus"]
+    assert (f["ticker"], f["passed"], f["rank"], f["ranked"]) == ("EXM", True, 1, 1)
+    assert f["top"][0]["ticker"] == "EXM" and p.body["candidates"][0]["screen_passed"] is True
+    # a stock failing a cap is still analyzed, but marked and never pick-eligible
+    hot = build_packet(c, cfg, FakeEmbedder(), AS_OF, D(2026, 3, 13), focus="HOT")
+    [cand] = hot.body["candidates"]
+    assert cand["ticker"] == "HOT" and cand["screen_passed"] is False
+    assert cand["pick_eligible"] is False and "beta 1.60" in cand["screen_reasons"][0]
+    assert hot.body["focus"]["rank"] is None and hot.body["focus"]["ranked"] == 1
+    assert "HOT" not in {e["ticker"] for e in hot.body["excluded"]}
+    # a stock outside the configured universe is still screened and ranked
+    out = SimpleNamespace(
+        universe=SimpleNamespace(tickers=["SPY", "HOT"], benchmarks=["SPY"]), policy=POLICY
+    )
+    p2 = build_packet(c, out, FakeEmbedder(), AS_OF, D(2026, 3, 13), focus="EXM")
+    assert p2.body["focus"]["passed"] and p2.body["focus"]["rank"] == 1
+    # the normal run is unchanged: no focus key
+    assert "focus" not in build_packet(c, cfg, FakeEmbedder(), AS_OF, D(2026, 3, 13)).body

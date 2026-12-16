@@ -44,11 +44,18 @@ ON_DEMAND_FOOTER = (
 )
 
 
-def thread_title(kind: str, job_name: str | None, day, run_id: int, simulated: bool) -> str:
+def thread_title(
+    kind: str,
+    job_name: str | None,
+    day,
+    run_id: int,
+    simulated: bool,
+    focus: str | None = None,
+) -> str:
     tag = "[SIM] " if simulated else ""
     title = "Buy candidates" if kind == "buy-candidates" else "Report"
     if job_name == ON_DEMAND_BUY_JOB:
-        title = "Buy candidates (on demand)"
+        title = f"{focus}: buy-candidates analysis" if focus else "Buy candidates (on demand)"
     return f"{tag}{title} {day} · run {run_id}"
 
 
@@ -113,6 +120,7 @@ def run_report(
     *,
     job_name: str | None = None,
     channel: str = "daily_report",
+    focus: str | None = None,
 ) -> int | None:
     """Handler body for job ``report`` (returns the run_id; None when folded) and, with
     ``kind="buy-candidates"``, the deeper Opus run the evening before a contribution date
@@ -120,7 +128,7 @@ def run_report(
 
     ``job_name``/``channel``: the owner's on-demand run from chat is stored as
     ``buy-candidates-chat`` (tracked, but left out of the scoreboard and the kill criterion)
-    and posted in #chat."""
+    and posted in #chat. ``focus``: the owner's single-stock run (a ticker), see build_packet."""
     buy = kind == "buy-candidates"
     conn, clock = ctx.conn, ctx.clock
     day = clock.today()
@@ -138,7 +146,9 @@ def run_report(
 
         prompt_override = replace(load_prompt("generator"), model=BUY_MODEL, effort="high")
     now = clock.now()
-    packet = build_packet(conn, deps.cfg, deps.embedder, now, day, deps.reranker)
+    packet = build_packet(
+        conn, deps.cfg, deps.embedder, now, day, deps.reranker, focus=focus if buy else None
+    )
     store_packet(conn, packet, now)
     conn.commit()
 
@@ -212,7 +222,7 @@ def run_report(
         conn.commit()
     try:
         on_demand = job_name == ON_DEMAND_BUY_JOB
-        title = thread_title(kind, job_name, day, run_id, ctx.mode == "simulated")
+        title = thread_title(kind, job_name, day, run_id, ctx.mode == "simulated", focus)
         posted = _post_with_retry(ctx, deps, parts, None if on_demand else title, channel)
     except OutboxError as e:
         _log(

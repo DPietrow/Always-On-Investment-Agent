@@ -207,11 +207,18 @@ BUY_SCHEMA = {
         "for buy candidates or picks now. At most 2 a day; takes a few minutes. Returns the "
         "posted picks and the full posted analysis (`report`); afterwards reply with a short "
         "summary, not the whole report. With check_only: true it runs nothing and returns how "
-        "many runs are left today."
+        "many runs are left today. With `ticker` (when the owner asks to run one stock through "
+        "the analysis) it screens and ranks the whole universe as usual but analyzes only that "
+        "stock: its screen result and rank, the full deep-dive, and whether it is a pick. The "
+        "policy's caps still apply: a stock that fails them is analyzed but can't be a pick. "
+        "A ticker with no data in the database is refused before running, without using a run."
     ),
     "input_schema": {
         "type": "object",
-        "properties": {"check_only": {"type": "boolean"}},
+        "properties": {
+            "check_only": {"type": "boolean"},
+            "ticker": {"type": "string", "description": "one stock to analyze, e.g. NVDA"},
+        },
         "additionalProperties": False,
     },
 }
@@ -418,8 +425,14 @@ def respond(
                 if block.name == BUY_NAME:
                     if buyer is None:
                         raise ToolError("on-demand buy candidates are unavailable")
-                    check = bool(dict(block.input).get("check_only", False))
-                    result = buyer(check_only=check)
+                    args = dict(block.input)
+                    check = bool(args.get("check_only", False))
+                    ticker = str(args.get("ticker") or "").strip() or None
+                    result = (
+                        buyer(check_only=check, ticker=ticker)
+                        if ticker
+                        else buyer(check_only=check)
+                    )
                     if result.get("run_id") and result.get("thread_name"):
                         reply.buy_run = (result["run_id"], result["thread_name"])
                     out = json.dumps(result, default=str)

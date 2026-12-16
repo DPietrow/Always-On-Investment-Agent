@@ -207,7 +207,7 @@ def test_generate_uses_packet_and_feedback():
     backend = Backend("Here you go:\n" + json.dumps(GOOD))
     client = LLMClient(backend, "report", True, 45.0)
     report, prompt = generate(client, PACKET, feedback="- citation c999 not in packet")
-    assert report.items[0].ticker == "EXM" and prompt.version == "v9"
+    assert report.items[0].ticker == "EXM" and prompt.version == "v10"
     assert "<packet>" in backend.users[0] and "c999 not in packet" in backend.users[0]
     assert client.usage["cost_usd"] > 0
 
@@ -359,3 +359,76 @@ def test_synopsis_required_in_a_daily_report_only():
     with pytest.raises(GeneratorError, match="macro"):
         parse_report(empty)
     assert parse_report(empty, buy_run=True).macro == []
+
+
+# ------------------------------------------- live 2026-12-16: null extras; single-stock run
+
+
+def test_unknown_null_keys_are_dropped_but_unknown_content_is_rejected():
+    """An on-demand run failed twice on ``"main_risk_note": null`` in each item."""
+    ok = json.loads(json.dumps(GOOD))
+    ok["items"][0]["main_risk_note"] = None
+    ok["stray"] = None
+    assert parse_report(json.dumps(ok)).items[0].main_risk == "Supply constraints."
+    bad = json.loads(json.dumps(GOOD))
+    bad["items"][0]["main_risk_note"] = "Valuation."
+    with pytest.raises(GeneratorError, match="main_risk_note"):
+        parse_report(json.dumps(bad))
+
+
+def _focus_packet(passed=True):
+    focus = {
+        "ticker": "EXM",
+        "passed": passed,
+        "reasons": [] if passed else ["volatility 52% above cap 45%"],
+        "score": 3.5 if passed else None,
+        "rank": 12 if passed else None,
+        "ranked": 70,
+        "scheduled_slots": 8,
+        "top": [{"ticker": "AAPL", "score": 4.5}, {"ticker": "MSFT", "score": 4.5}],
+    }
+    cand = dict(
+        BODY["candidates"][0],
+        pick_eligible=passed,
+        screen_passed=passed,
+        screen_reasons=focus["reasons"],
+    )
+    body = dict(
+        BODY,
+        run_date="2026-12-12",
+        contribution={"window_open": False, "next_expected": "2026-12-15"},
+        portfolio={"names_this_period": 3},
+        candidates=[cand],
+        focus=focus,
+    )
+    return Packet(body, packet_hash(body))
+
+
+def test_single_stock_run_shows_screen_rank_and_full_deep_dive():
+    """Owner request 2026-12-16: run one named stock through the buy-candidates analysis."""
+    watch = dict(BUY_PICK, kind="watch", not_picked="Ranks 12th: weaker evidence than the top 8.")
+    report = parse_report(json.dumps(dict(BUY_REPORT, items=[watch])), buy_run=True)
+    text = "\n".join(render(report, _focus_packet(), buy_run=True, on_demand=True))
+    assert text.startswith("**EXM through the buy-candidates analysis (December 15th, 2026")
+    assert "On-demand run for one stock" in text
+    assert "ranking 12 of 70 names that pass" in text and "AAPL 4.5" in text
+    assert "EXM would not have been among them." in text
+    order = [
+        "**Screen and ranking**",
+        "**Verdict**: not a pick: Ranks 12th",
+        "**EXM** (Example Corp): Orders support growth",
+        "Why now:",
+        "Bear case:",
+        "Portfolio fit:",
+    ]
+    pos = [text.index(s) for s in order]
+    assert pos == sorted(pos)
+    assert "**Runners-up**" not in text and "**Picks**" not in text
+    failed = "\n".join(render(report, _focus_packet(False), buy_run=True, on_demand=True))
+    assert "does not pass the screen (volatility 52% above cap 45%)" in failed
+
+
+def test_single_stock_run_allows_at_most_one_pick():
+    from agent.generate.report import pick_slots
+
+    assert pick_slots(_focus_packet(), buy_run=True).slots == 1

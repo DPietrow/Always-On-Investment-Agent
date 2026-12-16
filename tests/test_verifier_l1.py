@@ -145,3 +145,34 @@ def test_buy_run_deep_dive_numbers_are_checked(field):
     assert passed(
         verify_l1(report.model_copy(update={"items": [ok_item, *report.items[1:]]}), packet)
     )
+
+
+def test_a_named_stock_that_failed_the_screen_is_never_a_pick():
+    """Single-stock run (owner request 2026-12-16): the stock is a candidate even when it
+    fails a cap, so Layer 1 must reject it as a pick."""
+    from agent.generate.packet import Packet, packet_hash
+    from agent.generate.report import Report
+
+    ex = [
+        {"cite": "c1", "cluster_id": 1, "text": "a", "header": "h", "available_at": "2026-03-01"},
+        {"cite": "c2", "cluster_id": 2, "text": "b", "header": "h", "available_at": "2026-03-01"},
+    ]
+    body = {
+        "candidates": [{"ticker": "NVX", "excerpts": ex, "metrics": {}, "screen_passed": False}],
+        "policy": {},
+    }
+    item = {
+        "ticker": "NVX",
+        "kind": "pick",
+        "thesis": "t",
+        "main_risk": "Customers may cut spending.",
+        "confidence": "medium",
+        "cites": ["c1", "c2"],
+    }
+    from agent.evals.verifier_l1 import check_picks
+
+    report = Report.model_validate({"items": [item]})
+    chk = check_picks(report, Packet(body, packet_hash(body)))
+    assert not chk.passed and "failed the screen" in chk.evidence
+    body["candidates"][0]["screen_passed"] = True
+    assert check_picks(report, Packet(body, packet_hash(body))).passed
