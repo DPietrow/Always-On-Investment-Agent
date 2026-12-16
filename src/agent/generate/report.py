@@ -101,13 +101,30 @@ def parse_report(text: str, buy_run: bool = False) -> Report:
     return report
 
 
+def _drop_null_extras(obj):
+    """Unknown keys whose value is null carry nothing, so they are dropped. An unknown key
+    with content is still rejected. (Live 2026-12-16: an on-demand run failed twice on
+    ``"main_risk_note": null`` in each item.)"""
+    if not isinstance(obj, dict):
+        return obj
+    obj = {k: v for k, v in obj.items() if v is not None or k in Report.model_fields}
+    if isinstance(obj.get("items"), list):
+        obj["items"] = [
+            {k: v for k, v in i.items() if v is not None or k in Item.model_fields}
+            if isinstance(i, dict)
+            else i
+            for i in obj["items"]
+        ]
+    return obj
+
+
 def _parse(text: str) -> Report:
     start = text.find("{")
     if start < 0:
         raise GeneratorError("model output contains no JSON object")
     try:
         obj, _ = json.JSONDecoder().raw_decode(text[start:])
-        return Report.model_validate(obj)
+        return Report.model_validate(_drop_null_extras(obj))
     except (ValueError, ValidationError) as e:
         raise GeneratorError(f"model output failed validation: {str(e)[:300]}") from None
 
@@ -186,6 +203,8 @@ def pick_slots(packet: Packet, buy_run: bool = False) -> PickSlots:
     contribution = body.get("contribution") or {}
     closed = not (buy_run or contribution.get("window_open"))
     names = int((body.get("portfolio") or {}).get("names_this_period") or 0)
+    if body.get("focus"):  # a single-stock run has one candidate: at most one pick
+        names = min(names, 1)
     eligible = sum(1 for c in body.get("candidates", []) if c.get("pick_eligible"))
     return PickSlots(0 if closed else names, eligible, closed, contribution.get("next_expected"))
 
@@ -256,7 +275,22 @@ def render(
     picks = [i for i in report.items if i.kind == "pick"]
     watch = [i for i in report.items if i.kind == "watch"]
     picks_note = pick_slots(packet, buy_run).note(len(picks), report.pick_shortfall)
-    if buy_run:
+    focus = packet.body.get("focus") if buy_run else None
+    if focus:  # the owner named one stock: its screen, its rank, then the full deep-dive
+        names = {c["ticker"]: c.get("name") for c in packet.body.get("candidates", [])}
+        lines += ["", "**Screen and ranking**", focus_line(focus)]
+        for i in report.items:
+            verdict = (
+                "a pick for this contribution"
+                if i.kind == "pick"
+                else f"not a pick: {i.not_picked or picks_note or 'see below'}"
+            )
+            lines += [
+                "",
+                f"**Verdict**: {verdict}",
+                *_buy_pick(i, names.get(i.ticker), refs(i.cites)),
+            ]
+    elif buy_run:
         names = {c["ticker"]: c.get("name") for c in packet.body.get("candidates", [])}
         lines += ["", "**Picks**"] + ([f"_{picks_note}_"] if picks_note else [])
         for i in picks:
@@ -317,11 +351,41 @@ def _buy_heading(packet: Packet, on_demand: bool) -> list[str]:
     names = int((packet.body.get("portfolio") or {}).get("names_this_period") or 0)
     kind = "On-demand run" if on_demand else "Scheduled run"
     cash = f" The cash allows up to {names} pick{'s' if names != 1 else ''}." if names else ""
+    focus = packet.body.get("focus")
+    if focus:
+        return [
+            f"**{focus['ticker']} through the buy-candidates analysis "
+            f"({target.isoformat()} contribution)**",
+            f"_{kind} for one stock, {run_date.isoformat()}: the same screen, scoring and "
+            f"deep-dive as the scheduled run. Picks are for the window {target.isoformat()} to "
+            f"{end.isoformat()}. Market news is in the daily report._",
+        ]
     return [
         f"**Buy candidates for the {target.isoformat()} contribution**",
         f"_{kind}, {run_date.isoformat()}. Picks are for the window {target.isoformat()} to "
         f"{end.isoformat()}.{cash} Market news is in the daily report._",
     ]
+
+
+def focus_line(focus: dict) -> str:
+    """Where the named stock stands in today's screen, computed in code (not by the model)."""
+    t = focus["ticker"]
+    if not focus.get("passed"):
+        why = "; ".join(focus.get("reasons") or []) or "no reason recorded"
+        return (
+            f"{t} does not pass the screen ({why}), so it can't be a pick under the policy. "
+            "The analysis below still covers it in full."
+        )
+    top = ", ".join(f"{x['ticker']} {x['score']:g}" for x in focus.get("top") or [])
+    line = (
+        f"{t} passes the screen with a score of {focus['score']:g}, ranking "
+        f"{focus['rank']} of {focus['ranked']} names that pass. The scheduled run analyzes "
+        f"the top {focus['scheduled_slots']}"
+    )
+    line += f" (today: {top})." if top else "."
+    if focus["rank"] > focus["scheduled_slots"]:
+        line += f" {t} would not have been among them."
+    return line
 
 
 def _buy_pick(i: Item, name: str | None, refs: str) -> list[str]:

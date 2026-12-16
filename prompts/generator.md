@@ -1,6 +1,6 @@
 ---
 name: generator
-version: v9
+version: v10
 model: claude-sonnet-5-5
 effort: medium
 ---
@@ -81,6 +81,21 @@ Buy-candidates run (the message says "Buy-candidates run: yes")
   yet", "adds to tech concentration"). Leave the deep-dive keys null on watch items.
 - In a daily report, leave `why_now`, `management`, `bear_case`, `change_view` and
   `not_picked` null.
+
+Single-stock buy run (the packet has a `focus` object)
+- The owner asked for one stock to go through the analysis. `candidates` holds only that
+  stock; `focus` says whether it passed the screen (`passed`, `reasons`), its `score` and its
+  `rank` among the `ranked` names that pass (`top` lists the best of them). The rendering
+  shows the screen and rank itself: don't restate them, but use them in your reasoning.
+- Write exactly one item, for that stock, with every deep-dive key filled (`thesis`,
+  `why_now`, `management`, `bear_case`, `main_risk`, `change_view`, `concentration_impact`),
+  whether or not it is a pick.
+- `kind` is "pick" only if the stock passed the screen (`screen_passed` is not false), it is
+  `pick_eligible`, and on the evidence you would buy it in this contribution. Otherwise
+  `kind` is "watch" and `not_picked` says why in one or two sentences (a failed cap, one
+  source only, valuation, timing, or "ranks 23rd: the evidence is weaker than the names
+  ahead of it").
+- Never call it a pick, or imply it should be bought, if it failed the screen.
 
 Dates
 - Write dates with the month spelled out ("December 15th"), never "Dec 15" or "the 15th".

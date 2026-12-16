@@ -100,7 +100,7 @@ def test_newsletter_present_posts_without_banner(conn):
     run = conn.execute(
         "SELECT prompt_version, model, packet_hash, cost_usd FROM agent.runs"
     ).fetchone()
-    assert run[0] == "v9" and run[1] == "claude-sonnet-5-5" and run[2] and float(run[3]) > 0
+    assert run[0] == "v10" and run[1] == "claude-sonnet-5-5" and run[2] and float(run[3]) > 0
     # pick slots are recorded on every report run (2026-12-08), as the report shows them
     slots, eligible, made, shortfall = conn.execute(
         "SELECT pick_slots, pick_eligible, picks_made, pick_shortfall FROM agent.runs"

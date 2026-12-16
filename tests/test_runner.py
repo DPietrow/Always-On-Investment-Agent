@@ -148,3 +148,62 @@ def test_signals_cover_the_discovery_universe(migrated_dsn):
         got = runner.signal_tickers(c, cfg, at_et(dt.date(2026, 12, 15), 6))
         c.rollback()
     assert got[:2] == ["SPY", "AAPL"] and {"ZZNA", "ZZNB"} <= set(got) and "ZZNC" not in got
+
+
+def test_single_stock_run_checks_coverage_before_spending(rt):
+    """Owner request 2026-12-16: a ticker the agent has no data for is refused up front, without
+    a model call or a run from the day's limit; a covered one runs with its ticker."""
+    import math
+
+    from agent.schedule import calendar as cal
+
+    with psycopg.connect(rt.owner) as c:
+        c.execute("DELETE FROM core.prices_daily WHERE ticker IN ('ZZFO', 'ZZTF')")
+        c.execute("DELETE FROM core.company_profile WHERE ticker IN ('ZZFO', 'ZZTF', 'ZZNP')")
+        c.execute("DELETE FROM core.securities WHERE ticker IN ('ZZFO', 'ZZTF', 'ZZNP')")
+        for t, sic in (("ZZFO", 3674), ("ZZTF", 6221), ("ZZNP", 3674)):
+            c.execute("INSERT INTO core.securities VALUES (%s, 1, %s, %s)", (t, t, at_et(FRI, 6)))
+            c.execute(
+                "INSERT INTO core.company_profile VALUES (%s, %s, 'x', 'SMH', %s)",
+                (t, sic, at_et(FRI, 6)),
+            )
+        days = cal.trading_days(dt.date(2025, 3, 3), dt.date(2026, 3, 12))
+        with c.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO core.prices_daily (ticker, date, close, source, available_at)"
+                " VALUES ('ZZFO', %s, %s, 'test', %s)",
+                [(d, 100 + math.sin(i), at_et(d, 18)) for i, d in enumerate(days)],
+            )
+        c.commit()
+    r = rt(at_et(FRI, 21))
+    seen = []
+
+    def handler(ctx):
+        seen.append(1)
+        ctx.extra["run_id"] = None
+
+    try:
+        for ticker, why in (
+            ("ZZXX", "no company profile"),
+            ("ZZTF", "fund, ETF or trust"),
+            ("ZZNP", "0 days of price history"),
+            ("not a ticker!", "is not a ticker"),
+        ):
+            out = runner.on_demand_buy_candidates(r, handler, ticker=ticker)
+            assert out["status"].startswith("not run") and why in out["reason"], out
+            assert out["runs_left_today"] == 2
+        assert seen == []
+        ok = runner.on_demand_buy_candidates(r, handler, ticker="$zzfo")
+        assert seen == [1] and ok["ticker"] == "ZZFO" and ok["runs_left_today"] == 1
+
+        def boom(ctx):
+            raise RuntimeError("bad output")
+
+        failed = runner.on_demand_buy_candidates(r, boom, ticker="ZZFO")
+        assert failed["status"].startswith("failed") and failed["runs_left_today"] == 0
+    finally:
+        with psycopg.connect(rt.owner) as c:
+            c.execute("DELETE FROM core.prices_daily WHERE ticker = 'ZZFO'")
+            c.execute("DELETE FROM core.company_profile WHERE ticker IN ('ZZFO', 'ZZTF', 'ZZNP')")
+            c.execute("DELETE FROM core.securities WHERE ticker IN ('ZZFO', 'ZZTF', 'ZZNP')")
+            c.commit()

@@ -216,6 +216,8 @@ def check_picks(report: Report, packet: Packet) -> Check:
         clusters = {excerpts[c]["cluster_id"] for c in i.cites if c in excerpts}
         if len(clusters) < 2:
             problems.append(f"{i.ticker}: {len(clusters)} independent source(s), need 2")
+        if (cands.get(i.ticker) or {}).get("screen_passed") is False:  # single-stock run
+            problems.append(f"{i.ticker}: failed the screen, can't be a pick")
         m = (cands.get(i.ticker) or {}).get("metrics") or {}
         if m.get("beta") is not None and policy.get("beta_cap") and m["beta"] > policy["beta_cap"]:
             problems.append(f"{i.ticker}: beta above cap")

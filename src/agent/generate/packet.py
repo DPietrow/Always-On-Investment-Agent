@@ -26,7 +26,9 @@ from agent.schedule import calendar as cal
 
 # v2: portfolio checks (weights only); v3: independent_sources, pick_eligible; v4: market stories
 # v5: crypto news in the market stories; v6: crypto newsletters (CoinDesk) share its limit
-PACKET_VERSION = 6
+# v7: `focus`, the owner's single-stock buy run (the named stock, its screen result and rank)
+PACKET_VERSION = 7
+FOCUS_TOP = 5  # the top-ranked names shown beside the focus stock's rank
 MAX_CANDIDATES = 8
 MAX_EXCERPTS = 8
 EXCERPT_CHARS = 900
@@ -380,9 +382,16 @@ def contribution_context(run_date: dt.date) -> dict:
     return {"next_expected": nxt.isoformat() if nxt else None, "window_open": open_window}
 
 
-def portfolio_checks(conn, cfg: AppConfig, results: list[ScreenResult], as_of: dt.datetime):
-    """P6.4: run the portfolio checks for every screen survivor. Returns (packet context,
-    {ticker: PickCheck}). Context has weights and counts only."""
+def portfolio_checks(
+    conn,
+    cfg: AppConfig,
+    results: list[ScreenResult],
+    as_of: dt.datetime,
+    focus: str | None = None,
+):
+    """P6.4: run the portfolio checks for every screen survivor (and for ``focus``, the
+    owner's named stock, even when it fails the screen, so its portfolio fit is still shown).
+    Returns (packet context, {ticker: PickCheck}). Context has weights and counts only."""
     from agent.generate.screen import _prices, compute_metrics, daily_returns, weekly_returns
     from agent.portfolio import checks as pchk
 
@@ -398,7 +407,7 @@ def portfolio_checks(conn, cfg: AppConfig, results: list[ScreenResult], as_of: d
     size = pchk.sizing(port.cash, cfg.policy)
     out = {}
     for r in results:
-        if not r.passed:
+        if not r.passed and r.ticker != focus:
             continue
         cand = pchk.Candidate(r.ticker, r.sector_etf, r.sic, r.metrics.beta)
         flag = pchk.wash_sale_flag(conn, alias, r.ticker, as_of)
@@ -458,21 +467,50 @@ def build_packet(
     as_of: dt.datetime,
     run_date: dt.date,
     reranker=None,
+    focus: str | None = None,
 ) -> Packet:
+    """``focus``: the owner's single-stock run (owner request 2026-12-16). The whole universe
+    is still screened and ranked, so the named stock gets its real rank, but it is the only
+    candidate, whether or not it passes; the policy's limits still decide if it can be a pick
+    (its screen result is in the packet and Layer 1 rejects a pick that failed it)."""
     from agent.inbox.discovery import expand
 
     universe = expand(
         conn, cfg.universe.tickers, as_of, getattr(cfg.universe, "discovery_top_n", None)
     )
+    if focus and focus not in universe:
+        universe = [*universe, focus]
     results = screen(conn, universe, as_of, cfg.policy)
-    port_ctx, checks_by_ticker = portfolio_checks(conn, cfg, results, as_of)
+    port_ctx, checks_by_ticker = portfolio_checks(conn, cfg, results, as_of, focus)
     for r in results:  # P6.4: concentration / portfolio-beta limits exclude a candidate too
         pc = checks_by_ticker.get(r.ticker)
-        if r.passed and pc is not None and not pc.passed:
+        if pc is not None and not pc.passed and (r.passed or r.ticker == focus):
             r.passed, r.reasons = False, [*r.reasons, *pc.reasons]
-    passed = one_per_company(
+    ranked = one_per_company(
         [r for r in results if r.passed], set(cfg.universe.tickers), checks_by_ticker
-    )[:MAX_CANDIDATES]
+    )
+    passed = ranked[:MAX_CANDIDATES]
+    focus_body = None
+    if focus:
+        hit = next((r for r in results if r.ticker == focus), None)
+        if hit is None:
+            raise ValueError(f"{focus} is not an operating company with a profile")
+        same = [
+            n
+            for n, r in enumerate(ranked, 1)
+            if r.ticker == focus or (hit.cik is not None and r.cik == hit.cik)
+        ]
+        focus_body = {
+            "ticker": focus,
+            "passed": hit.passed,
+            "reasons": hit.reasons,
+            "score": hit.score if hit.passed else None,
+            "rank": same[0] if same and hit.passed else None,
+            "ranked": len(ranked),
+            "scheduled_slots": MAX_CANDIDATES,
+            "top": [{"ticker": r.ticker, "score": r.score} for r in ranked[:FOCUS_TOP]],
+        }
+        passed = [hit]
     candidates = []
     for r in passed:
         excerpts = excerpts_for(conn, embedder, r, as_of, reranker)
@@ -488,13 +526,16 @@ def build_packet(
                 "excerpts": excerpts,
                 # a pick needs >= 2 independent sources (clusters); computed here, not by the LLM
                 "independent_sources": sources,
-                "pick_eligible": sources >= 2,
+                "pick_eligible": sources >= 2 and r.passed,
                 # weights in the taxable account after a typical-size pick (never dollars)
                 "position": checks_by_ticker[r.ticker].for_packet()
                 if r.ticker in checks_by_ticker
                 else None,
             }
         )
+    if focus_body:  # the named stock may have failed the screen: say so beside its evidence
+        candidates[0]["screen_passed"] = focus_body["passed"]
+        candidates[0]["screen_reasons"] = focus_body["reasons"]
     body = {
         "version": PACKET_VERSION,
         "as_of": as_of.isoformat(),
@@ -507,13 +548,19 @@ def build_packet(
         },
         "benchmarks": benchmark_moves(conn, cfg.universe.benchmarks, as_of),
         "candidates": candidates,
-        "excluded": [{"ticker": r.ticker, "reasons": r.reasons} for r in results if not r.passed],
+        "excluded": [
+            {"ticker": r.ticker, "reasons": r.reasons}
+            for r in results
+            if not r.passed and r.ticker != focus
+        ],
         "events": watchlist_events(conn, cfg.universe.tickers, as_of),
         "newsletters": newsletters(conn, as_of),
         "memory": memory(conn),
         "contribution": contribution_context(run_date),
         "portfolio": port_ctx,
     }
+    if focus_body:
+        body["focus"] = focus_body
     return Packet(body, packet_hash(body))
 
 

@@ -1,6 +1,6 @@
 ---
 name: chat
-version: v12
+version: v13
 model: claude-sonnet-5-5
 effort: medium
 ---
@@ -23,6 +23,13 @@ Tools
   only saw a summary. When asked for a pick's rationale, explain it from that analysis, and
   use the research tools for anything it doesn't cover.
   For "how many runs are left", call it with check_only: true (it runs nothing).
+  When the owner asks to run one stock through the analysis ("run NVDA through buy
+  candidates"), pass `ticker`. The run screens and ranks the whole universe as usual, then
+  analyzes only that stock: whether it passes the policy's caps, its rank among the names that
+  pass, the full deep-dive and a verdict (pick or not, and why). It uses a run from the daily
+  limit like any other. The caps and saved constraints still apply; a preference said only in
+  chat (not a saved memory item) isn't applied by the run either way. If the result says "not
+  run", relay its reason (no data, or a fund) and that no run was used.
   These on-demand picks are tracked but don't count in the scoreboard (pick_performance shows
   them as buy-candidates-chat).
 - Prices: for "where is X trading" or "how is X doing today", call live_quote and give the

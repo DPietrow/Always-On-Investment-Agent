@@ -8,6 +8,7 @@ marks today's schedule slot. Jobs whose phase isn't built yet run their stub (lo
 from __future__ import annotations
 
 import datetime as dt
+import re
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -293,7 +294,9 @@ def _cash_check(rt: Runtime, ctx: JobContext) -> None:
     rt.outbox().post("daily_report", contributions.cash_arrived_message(period, lines, names))
 
 
-def _buy_candidates(rt: Runtime, ctx: JobContext, on_demand: bool = False) -> None:
+def _buy_candidates(
+    rt: Runtime, ctx: JobContext, on_demand: bool = False, focus: str | None = None
+) -> None:
     from agent.generate.ledger import ON_DEMAND_BUY_JOB
     from agent.generate.report_job import ReportDeps, run_report
     from agent.inbox.embed import Embedder
@@ -312,7 +315,12 @@ def _buy_candidates(rt: Runtime, ctx: JobContext, on_demand: bool = False) -> No
     )
     if on_demand:  # tracked but not scored; posted in #chat where the owner asked
         ctx.extra["run_id"] = run_report(
-            ctx, deps, kind="buy-candidates", job_name=ON_DEMAND_BUY_JOB, channel="chat"
+            ctx,
+            deps,
+            kind="buy-candidates",
+            job_name=ON_DEMAND_BUY_JOB,
+            channel="chat",
+            focus=focus,
         )
     else:
         ctx.extra["run_id"] = run_report(ctx, deps, kind="buy-candidates")
@@ -334,12 +342,51 @@ def on_demand_estimate(conn: psycopg.Connection) -> float:
     return float(row[0]) if row and row[0] is not None else ON_DEMAND_DEFAULT_S
 
 
+TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
+
+
+def focus_coverage(conn: psycopg.Connection, ticker: str, as_of) -> str | None:
+    """Why a single-stock run can't cover ``ticker`` (None when it can): checked before the
+    run, so a ticker with no data costs neither a model call nor one of the day's runs."""
+    from agent.generate.screen import MIN_DAYS
+    from agent.inbox.sectors import NON_OPERATING_SIC
+
+    if not TICKER_RE.match(ticker):
+        return f"{ticker!r} is not a ticker"
+    prof = conn.execute(
+        "SELECT sic FROM core.company_profile WHERE ticker = %s", (ticker,)
+    ).fetchone()
+    if prof is None:
+        return (
+            f"{ticker} has no company profile in the database (it is outside the universe "
+            "the agent ingests), so the screen can't score it"
+        )
+    if prof[0] in NON_OPERATING_SIC:
+        return f"{ticker} is a fund, ETF or trust, never a pick under the policy"
+    n = conn.execute(
+        "SELECT count(*) FROM core.prices_daily WHERE ticker = %s AND available_at <= %s"
+        " AND date >= %s",
+        (ticker, as_of, (as_of - dt.timedelta(days=400)).date()),
+    ).fetchone()[0]
+    if n < MIN_DAYS:
+        return (
+            f"{ticker} has {n} days of price history in the database; the screen needs "
+            f"{MIN_DAYS} for volatility, so it can't be scored"
+        )
+    return None
+
+
 def on_demand_buy_candidates(
-    rt: Runtime, handler: Callable[[JobContext], object] | None = None, check_only: bool = False
+    rt: Runtime,
+    handler: Callable[[JobContext], object] | None = None,
+    check_only: bool = False,
+    ticker: str | None = None,
 ) -> dict:
     """The owner's "buy candidates now" from chat: at most ON_DEMAND_PER_DAY runs a day (ET),
     one at a time. Returns a summary for the chat model; the report itself is posted in #chat
-    with a thread. ``handler``: tests swap in a fake run."""
+    with a thread. ``handler``: tests swap in a fake run. ``ticker``: run one stock through
+    the analysis (owner request 2026-12-16): it is screened and ranked with the whole
+    universe, and is the run's only candidate."""
     from agent.clock import at_et
     from agent.generate.ledger import ON_DEMAND_BUY_JOB
 
@@ -365,17 +412,31 @@ def on_demand_buy_candidates(
                 "next": "the limit resets at midnight ET; the scheduled run is the evening "
                 "before each contribution date",
             }
+        focus = (ticker or "").strip().upper().lstrip("$") or None
+        if focus:
+            gap = focus_coverage(conn, focus, rt.clock.now())
+            if gap:
+                return {
+                    "status": "not run (nothing used from today's limit)",
+                    "ticker": focus,
+                    "reason": gap,
+                    "runs_left_today": max(ON_DEMAND_PER_DAY - used, 0),
+                }
         conn.commit()
         from agent.watchlist import with_watchlist
 
         rt = replace(rt, cfg=with_watchlist(rt.cfg, conn))
         ctx = JobContext(conn, rt.clock, "live")
-        fn = handler or (lambda c: _buy_candidates(rt, c, on_demand=True))
+        fn = handler or (lambda c: _buy_candidates(rt, c, on_demand=True, focus=focus))
         result = run_job(ON_DEMAND_BUY_JOB, ctx, {ON_DEMAND_BUY_JOB: fn})
         if result.status == "skipped":
             return {"status": "a run is already in progress; wait for it to post"}
-        if result.status != "success":
-            return {"status": "failed", "error": result.error}
+        if result.status != "success":  # a failed run still counts against the limit
+            return {
+                "status": "failed, nothing posted",
+                "error": result.error,
+                "runs_left_today": max(ON_DEMAND_PER_DAY - used - 1, 0),
+            }
         run_id = ctx.extra.get("run_id")
         picks = conn.execute(
             "SELECT ticker, kind, confidence FROM agent.recommendations WHERE run_id = %s"
@@ -395,7 +456,7 @@ def on_demand_buy_candidates(
         "status": "posted in #chat; the thread for questions opens on your summary reply",
         "run_id": run_id,
         "thread_name": thread_title(
-            "buy-candidates", ON_DEMAND_BUY_JOB, rt.clock.today(), run_id, False
+            "buy-candidates", ON_DEMAND_BUY_JOB, rt.clock.today(), run_id, False, focus
         )
         if run_id
         else None,
@@ -405,6 +466,15 @@ def on_demand_buy_candidates(
         "management, evidence, bear case and portfolio fit, and why each runner-up wasn't picked",
         "runs_left_today": ON_DEMAND_PER_DAY - used - 1,
         "note": "on-demand picks are tracked but not counted in the scoreboard",
+        **(
+            {
+                "ticker": focus,
+                "about_focus": "a single-stock run: the stock's screen result, "
+                "its rank among today's screened names, then the full deep-dive and a verdict",
+            }
+            if focus
+            else {}
+        ),
     }
 
 
@@ -421,8 +491,8 @@ class OnDemandBuyCandidates:
         except psycopg.Error:
             return ON_DEMAND_DEFAULT_S
 
-    def __call__(self, check_only: bool = False) -> dict:
-        return on_demand_buy_candidates(self.rt, check_only=check_only)
+    def __call__(self, check_only: bool = False, ticker: str | None = None) -> dict:
+        return on_demand_buy_candidates(self.rt, check_only=check_only, ticker=ticker)
 
 
 def _judge_weekly(rt: Runtime, ctx: JobContext) -> None:
