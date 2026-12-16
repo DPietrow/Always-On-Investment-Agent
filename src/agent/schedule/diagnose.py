@@ -1,10 +1,10 @@
 """Why today's report is missing: the cause lines for the 9:15 missing-report alert.
 
 Reads today's job_runs (the report and the jobs it depends on), names known failure causes
-(Ollama down, LLM budget, Anthropic API, database), and adds two system facts when they matter:
-whether Ollama answers now, and a PC restart since yesterday evening (with Windows' reason).
-System probes are injectable so tests stay deterministic; each one is best-effort and returns
-None when it can't tell.
+(Ollama down or broken, LLM budget, Anthropic API, database), and adds two system facts when they
+matter: whether Ollama answers and can embed now, and a PC restart since yesterday evening (with
+Windows' reason). System probes are injectable so tests stay deterministic; each one is
+best-effort and returns None when it can't tell.
 """
 
 from __future__ import annotations
@@ -23,6 +23,10 @@ from agent.clock import ET, SystemClock, at_et
 
 UPSTREAM = ("ingest-morning", "newsletter-poll")  # what the report reads that morning
 KNOWN = (  # (pattern in the error, plain cause); first match wins
+    (  # Dec 16 2026: an interrupted auto-update left Ollama without its model runners
+        re.compile(r"llama-server|llama runner|cannot embed", re.I),
+        "Ollama was running but couldn't load the embedding model (a broken Ollama install)",
+    ),
     (re.compile(r"ollama", re.I), "Ollama (local embeddings) wasn't running"),
     (re.compile(r"budget", re.I), "the monthly LLM budget cap was reached"),
     (
@@ -40,6 +44,7 @@ UPDATE_PROCESSES = re.compile(r"TrustedInstaller|MoUsoCoreWorker|UsoClient|wuauc
 @dataclass(frozen=True)
 class Probes:
     ollama_up: Callable[[], bool | None] = lambda: None
+    ollama_embed_error: Callable[[], str | None] = lambda: None  # asked only when Ollama is up
     last_boot: Callable[[], tuple[dt.datetime, str | None] | None] = lambda: None
 
 
@@ -92,8 +97,18 @@ def diagnose(conn: psycopg.Connection, day: dt.date, now: dt.datetime, probes: P
         lines.append("Likely cause: " + "; ".join(named) + ".")
     if any("Ollama" in c for c in named):
         up = probes.ollama_up()
-        if up is not None:
-            lines.append("Ollama is up now." if up else "Ollama is still down now.")
+        if up is False:
+            lines.append("Ollama is still down now.")
+        elif up:
+            error = probes.ollama_embed_error()
+            if error:
+                lines.append(
+                    f"Ollama answers now but still can't embed ({_short(error, 120)}). Its "
+                    "install is probably broken (an interrupted auto-update does this): "
+                    "reinstall Ollama."
+                )
+            else:
+                lines.append("Ollama is up and embedding now.")
     boot = probes.last_boot()
     if boot is not None:
         booted, reason = boot
@@ -174,6 +189,6 @@ def restart_reason_from_xml(xml: str, booted: dt.datetime) -> str | None:
 
 
 def system_probes() -> Probes:
-    from agent.inbox.ollama_server import ollama_up
+    from agent.inbox.ollama_server import embed_check, ollama_up
 
-    return Probes(ollama_up=ollama_up, last_boot=_windows_boot)
+    return Probes(ollama_up=ollama_up, ollama_embed_error=embed_check, last_boot=_windows_boot)
