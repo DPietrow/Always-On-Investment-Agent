@@ -81,6 +81,21 @@ def _checkpoints(conn, ticker: str, posted: dt.datetime, now: dt.datetime, done:
             yield h, b, tr, br
 
 
+def excess_at(
+    conn, ticker: str, posted: dt.datetime, now: dt.datetime, horizon: str, benchmark: str = PRIMARY
+) -> float | None:
+    """Excess return at one checkpoint, measured as in ``_checkpoints``; None if not resolved."""
+    target = add_months(posted.date(), HORIZONS[horizon])
+    base = _base_date(conn, ticker, posted)
+    if base is None or target > now.date():
+        return None
+    end = _last_close_on_or_before(conn, ticker, target, now)
+    if end is None or end <= base:
+        return None
+    tr, br = (total_return(conn, t, base, end, now) for t in (ticker, benchmark))
+    return None if tr is None or br is None else tr - br
+
+
 def measure_all(conn: psycopg.Connection, now: dt.datetime) -> Counter:
     out: Counter = Counter()
     recs = conn.execute(

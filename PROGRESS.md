@@ -582,3 +582,11 @@ The only record of build progress (see `CLAUDE.md`, `BUILD_PLAN.md` A.5). Append
   - Live read-only check: AAPL minus GOOG = 2.3: analyst 1.0, themes 0.8, earnings 0.5. Runs 17 and 25 reproduce their stored scores.
   - Draft `docs/proposals/2026-12-screen-scoring.md`: NOT in effect. Signal weights are frozen until 30+ resolved picks (plan 11.5/11.8); none resolved yet. Asks the owner about shadow scoring and three open questions.
   - Full suite 961 passed. Not deployed: needs owner approval to push build/phase-8, merge to main and restart the bot.
+- 2026-12-18 owner approved scoring v2 in shadow (background only, no effect on picks).
+  - `agent/evals/shadow_scores.py`: v1, v2 and changes A-D one at a time, for every live daily report's eligible stocks, rebuilt point-in-time from its stored packet (as_of, policy, exclusions). Stored only if the rebuilt v1 equals the packet's scores; otherwise skipped and reported in #log. Nothing in the screen, packet or report path reads or calls it.
+  - Runs in judge-weekly and calibrate-monthly (role evaluator), best effort; missed reports are filled in next time. The monthly scoreboard gets a short section: top 8 vs SPY at 1m/3m, paired with v1, interval over calendar months (daily runs overlap). Worst case still fits one Discord message (test).
+  - Migration 0029: `agent.shadow_scores` (evaluator SELECT/INSERT); evaluator also gets SELECT on core.securities, core.universe_members and the core.held_tickers view. NOT applied live: until then the code does nothing (tested).
+  - Starts with the 2026-12-17 report: before the 2026-12-16 signals fix most stocks had no signals.
+  - Read-only live rehearsal: all 9 reports rebuilt with matching v1 scores, ~0.3 s each; v1 top 8 identical to the packet in 8 (2026-12-07 used the old tie-break).
+  - Full suite 990 passed; then one query re-wrapped and the message-length test added (lint and the affected tests pass).
+  - Not deployed: needs owner approval to push build/phase-8, merge to main, apply migration 0029 to the live database and restart the bot (for the score breakdown; shadow scoring needs no restart).

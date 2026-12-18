@@ -29,6 +29,7 @@ EXPECTED = {
     "agent.shadow_outcomes": (
         "run_id ticker horizon benchmark ticker_return benchmark_return excess measured_at"
     ),
+    "agent.shadow_scores": "run_id rules ticker score rank",
     "agent.trade_claims": (
         "claim_id source source_msg_id ticker side claimed_at status syncs_seen txn_id resolved_at"
     ),

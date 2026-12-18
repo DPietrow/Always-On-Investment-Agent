@@ -205,8 +205,10 @@ def render(
     spy: float | None,
     horizon: str,
     slots: tuple[str, SlotStats] | None = None,
+    shadow: list[str] | None = None,
 ) -> str:
-    """``slots``: (month, stats) for pick slots, the month just ended (no outcome lag)."""
+    """``slots``: (month, stats) for pick slots, the month just ended (no outcome lag).
+    ``shadow``: lines comparing screen rules tried in shadow (agent.evals.shadow_scores)."""
     lines = [f"**Monthly scoreboard: posts in {month}** (excess return vs SPY at {horizon})"]
     for a in arms:
         if a.n == 0:
@@ -237,4 +239,6 @@ def render(
             )
     if slots:
         lines += ["", *render_slots(*slots)]
+    if shadow:
+        lines += ["", *shadow]
     return "\n".join(lines)

@@ -5,12 +5,13 @@ policy limit. The rules in force are the v1 weights in `src/agent/generate/scree
 
 ## Decision asked for
 
-1. **Now:** may v2 be scored in shadow, stored beside v1 and never used for picks?
-2. **Later:** adopt v2 or not, once the project plan allows it. Plan 11.5 and 11.8 freeze signal
+1. **Shadow scoring: approved December 18th, 2026.** v2 is scored beside v1 and never used for
+   picks (`src/agent/evals/shadow_scores.py`).
+2. **Still open:** adopt v2 or not, once the project plan allows it. Plan 11.5 and 11.8 freeze signal
    weights until a group has 30 or more resolved picks. No live pick has resolved yet: the first
    was posted December 6th, 2026, so the earliest one-month result is January 6th, 2027.
 
-Recommendation: yes to shadow scoring, and no weight change before the 30-pick rule is met.
+Recommendation: no weight change before the 30-pick rule is met.
 
 ## What is wrong with v1
 
@@ -58,9 +59,12 @@ heavily on the weak points above. It does **not** show that v2 picks better stoc
 
 ## How to judge it
 
-- Score v2 in shadow on every run's full universe, with the same inputs as v1.
-- Compare the top 8 of each on excess return vs SPY at 1 and 3 months, with sample sizes and
-  confidence intervals. Test A to D one at a time as well as together.
+- Each daily report's eligible stocks are scored under v1, v2 and A to D one at a time, from the
+  same inputs. It starts with the report of December 17th, 2026: before the signals fix of
+  December 16th most stocks had no signals, so earlier reports can't be compared fairly.
+- The monthly scoreboard compares the top 8 of each on excess return vs SPY at 1 and 3 months.
+  Intervals are computed over months, not reports: reports days apart share most of their
+  return window, so counting each one would overstate the certainty.
 - Adopt only the parts that hold up, as a reviewed change to `screen.py` with a new packet version.
 - Keep v1 if the results can't be told apart, except where the owner prefers a rule on principle.
 
