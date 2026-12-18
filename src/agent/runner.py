@@ -496,6 +496,27 @@ class OnDemandBuyCandidates:
         return on_demand_buy_candidates(self.rt, check_only=check_only, ticker=ticker)
 
 
+def _shadow_scores(rt: Runtime, ctx: JobContext) -> list[str]:
+    """Screen scoring v2 in shadow: score the reports not scored yet; returns the scoreboard
+    lines. Best effort: a failure goes to #log and never stops the job it runs in."""
+    from agent.evals import shadow_scores
+
+    now = rt.clock.now()
+    try:
+        done = shadow_scores.record_missing(ctx.conn, rt.cfg, now)
+        if done["mismatch"]:
+            rt.outbox().post(
+                "log",
+                f"Shadow scoring skipped {done['mismatch']} report(s): the rebuilt scores "
+                "don't match the stored ones.",
+            )
+        return shadow_scores.render(ctx.conn, now)
+    except Exception as e:
+        ctx.conn.rollback()
+        rt.outbox().post("log", f"Shadow scoring failed: {type(e).__name__}: {str(e)[:150]}")
+        return []
+
+
 def _judge_weekly(rt: Runtime, ctx: JobContext) -> None:
     """P7.2-P7.4: judge -> replay (Batch API) -> #proposals (owner ✅ approves in the bot)."""
     from agent.evals import gate, judge, replay
@@ -503,6 +524,7 @@ def _judge_weekly(rt: Runtime, ctx: JobContext) -> None:
     from agent.llm import AnthropicLLM, LLMClient, load_prompt
 
     measure_all(ctx.conn, rt.clock.now())  # outcome summaries the judge reads
+    _shadow_scores(rt, ctx)
     llm = LLMClient(AnthropicLLM(), "judge-weekly", False, rt.cfg.llm.monthly_budget_usd)
     pid, prop, note = judge.run_judge(ctx.conn, llm, rt.clock.now())
     ctx.extra["judge"] = note
@@ -558,7 +580,10 @@ def _calibrate_monthly(rt: Runtime, ctx: JobContext) -> None:
     )
     slots = (f"{prev:%Y-%m}", sb.pick_slot_stats(ctx.conn, start, end))
     rt.outbox().post(
-        "daily_report", sb.render(f"{prev2:%Y-%m}", cal_, arms, spy, "1m", slots=slots)
+        "daily_report",
+        sb.render(
+            f"{prev2:%Y-%m}", cal_, arms, spy, "1m", slots=slots, shadow=_shadow_scores(rt, ctx)
+        ),
     )
 
 

@@ -15,8 +15,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import psycopg
-from psycopg.rows import dict_row
+from psycopg.rows import dict_row, tuple_row
 
+from agent.config import PolicyConfig
 from agent.inbox.retrieval import search
 
 ROW_LIMIT = 50
@@ -45,6 +46,7 @@ class ToolContext:
     reranker: object | None = None  # (query, hits, k) -> hits; None: hybrid order
     # live quotes (agent.chat.quote.LiveQuotes): chat only, never stored; None: unavailable
     quote: Callable[[str], dict] | None = None
+    policy: PolicyConfig | None = None  # the screen's limits (score_breakdown)
 
 
 def _readonly(ctx: ToolContext):
@@ -220,6 +222,66 @@ def live_quote(ctx: ToolContext, ticker: str) -> dict:
         raise ToolError(f"{e}; use latest_price for the last close") from None
 
 
+MAX_BREAKDOWN = 5
+
+
+def score_breakdown(ctx: ToolContext, tickers: list[str], run_id: int | None = None) -> dict:
+    """Why a stock scores what it does (owner report 2026-12-18: the chat guessed the weights
+    and named the wrong main reason). Same code as the screen; ``run_id``: as that run saw it."""
+    from agent.config import TICKER
+    from agent.generate.screen import score_breakdown as breakdown
+
+    names = list(dict.fromkeys(str(t).strip().upper().lstrip("$") for t in tickers))
+    if not 1 <= len(names) <= MAX_BREAKDOWN:
+        raise ToolError(f"give 1 to {MAX_BREAKDOWN} tickers")
+    if bad := [t for t in names if not re.match(TICKER, t)]:
+        raise ToolError(f"not a ticker: {', '.join(bad)}")
+    conn = _readonly(ctx)
+    conn.row_factory = tuple_row
+    try:
+        as_of, policy, in_run = ctx.as_of, ctx.policy, {}
+        if run_id is not None:
+            row = conn.execute(
+                "SELECT p.as_of, p.body FROM agent.packets p JOIN agent.runs r"
+                " ON r.packet_hash = p.packet_hash WHERE r.run_id = %s",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                raise ToolError(f"run {run_id} has no stored packet")
+            as_of, policy = row[0], PolicyConfig(**row[1]["policy"])
+            in_run = {c["ticker"]: c["score"] for c in row[1]["candidates"]}
+        if policy is None:
+            raise ToolError("the score breakdown is unavailable")
+        rows = breakdown(conn, names, as_of, policy)
+    except psycopg.Error as e:
+        raise ToolError(f"query refused: {type(e).__name__}: {str(e).splitlines()[0]}") from None
+    finally:
+        conn.rollback()
+        conn.close()
+    for r in rows:
+        if r["ticker"] in in_run:
+            r["score_in_run"] = in_run[r["ticker"]]
+    out = {
+        "as_of": as_of.isoformat(),
+        "stocks": rows,
+        "not_in_the_score": "price trend (20/60-day returns), valuation, price targets, the size "
+        "of an earnings beat or a sentiment change, and insider selling",
+        "not_checked": "owner constraints and portfolio limits",
+    }
+    if len(rows) == 2 and all(r["score"] is not None for r in rows):
+        a, b = rows
+        gaps = [
+            {"item": x["item"], "points": round(x["points"] - y["points"], 3)}
+            for x, y in zip(a["parts"], b["parts"], strict=True)
+        ]
+        out["gap"] = {
+            "of": f"{a['ticker']} minus {b['ticker']}",
+            "total": round(a["score"] - b["score"], 3),
+            "largest_first": sorted(gaps, key=lambda g: -abs(g["points"])),
+        }
+    return out
+
+
 TOOLS: dict[str, Callable] = {
     "query_sql": query_sql,
     "search_text": search_text,
@@ -229,6 +291,7 @@ TOOLS: dict[str, Callable] = {
     "positions": positions,
     "latest_price": latest_price,
     "live_quote": live_quote,
+    "score_breakdown": score_breakdown,
 }
 
 SCHEMAS = [
@@ -319,6 +382,22 @@ SCHEMAS = [
             "type": "object",
             "properties": {"ticker": {"type": "string"}},
             "required": ["ticker"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "score_breakdown",
+        "description": "The screen score of 1 to 5 stocks, item by item: the input, the rule, "
+        "the points given and the maximum. For two stocks it also gives the gap per item, "
+        "largest first. Use for any question about why a stock scores or ranks as it does. "
+        "With run_id, as that run saw it; without, as of now.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "tickers": {"type": "array", "items": {"type": "string"}},
+                "run_id": {"type": "integer"},
+            },
+            "required": ["tickers"],
             "additionalProperties": False,
         },
     },

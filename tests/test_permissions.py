@@ -56,6 +56,7 @@ AGENT = [
     "agent.packets",
     "agent.trade_claims",
     "agent.shadow_outcomes",
+    "agent.shadow_scores",
     "agent.llm_spend",
     "agent.watchlist_changes",
 ]
@@ -113,6 +114,9 @@ EXPECTED: dict[str, dict[str, set[str]]] = {
         "agent.adoption": RI,
         "agent.outcomes": RIU,
         "agent.shadow_outcomes": RI,
+        "agent.shadow_scores": RI,  # screen rules in shadow (migration 0029)
+        "core.securities": R,
+        "core.universe_members": R,
         "agent.llm_spend": RI,
         "agent.change_proposals": RIU,
         **JOB_LOG,
