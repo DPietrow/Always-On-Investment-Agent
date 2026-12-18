@@ -74,6 +74,7 @@ class BotCore:
         buyer=None,
         watchlist_seed: list[str] | None = None,
         quote=None,
+        policy=None,
         open_thread: Callable[[str, str, str], str] | None = None,
     ) -> None:
         self.owner_id, self.reader_dsn, self.llm, self.clock = owner_id, reader_dsn, llm, clock
@@ -97,6 +98,7 @@ class BotCore:
         self.watchlist_seed = list(watchlist_seed or [])
         # live quotes for chat answers only (agent.chat.quote; never stored, never in reports)
         self.quote = quote
+        self.policy = policy  # the screen's limits, for explaining scores
         # (channel_id, message_id, name) -> thread_id; set by run_bot (None in tests: no thread)
         self.open_thread = open_thread
 
@@ -185,7 +187,12 @@ class BotCore:
                 _log_error("schedule_context", e)
                 schedule = None
             ctx = ToolContext(
-                self.tools_dsn, self.clock.now(), self.embedder, self.reranker, self.quote
+                self.tools_dsn,
+                self.clock.now(),
+                self.embedder,
+                self.reranker,
+                self.quote,
+                self.policy,
             )
             progress = Progress(
                 lambda text: self.send(where, sanitize(text)),

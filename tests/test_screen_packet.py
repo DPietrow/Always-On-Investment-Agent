@@ -80,6 +80,36 @@ def test_signal_scoring():
     assert scr.score(_metrics(None, None), sigs, -1.0, POLICY) == 1 + 1 - 0.5 + 1
 
 
+def test_score_parts_explain_the_whole_score():
+    """Owner report 2026-12-18: live AAPL and GOOG inputs; the chat misjudged the 2.3 gap."""
+    aapl = [
+        {"type": "analyst_sentiment_change", "value": 0.0104},
+        {"type": "earnings_surprise", "value": 3.6372},
+        {"type": "insider_net_buying", "value": -169976572.11},
+        {"type": "theme:ai-inference", "value": 2.0},
+        {"type": "theme:tariff-pass-through", "value": 30.0},
+        {"type": "theme:consumer-trade-down", "value": 0.0},
+    ]
+    parts = {x["item"]: x for x in scr.score_parts(_metrics(0.965, 0.2522), aapl, 0.0, POLICY)}
+    assert {k: x["points"] for k, x in parts.items()} == {
+        "beta": 1,
+        "volatility": 1,
+        "analyst_sentiment_change": 1,
+        "earnings_surprise": 0.5,
+        "insider_net_buying": 0,
+        "sector_macro_tailwind": 0,
+        "theme_mentions": 1,
+    }
+    assert parts["theme_mentions"]["input"] == {"ai-inference": 2.0, "tariff-pass-through": 30.0}
+    assert scr.score(_metrics(0.965, 0.2522), aapl, 0.0, POLICY) == 4.5
+    goog = [
+        {"type": "analyst_sentiment_change", "value": -0.0294},
+        {"type": "earnings_surprise", "value": -14.0954},
+        {"type": "theme:ai-inference", "value": 1.0},
+    ]
+    assert scr.score(_metrics(1.2386, 0.3421), goog, 0.0, POLICY) == 2.2
+
+
 # ---------------------------------------------------------------- DB fixtures
 
 
@@ -291,3 +321,46 @@ def test_focus_packet_holds_only_the_named_stock_with_its_screen_and_rank(conn_w
     assert p2.body["focus"]["passed"] and p2.body["focus"]["rank"] == 1
     # the normal run is unchanged: no focus key
     assert "focus" not in build_packet(c, cfg, FakeEmbedder(), AS_OF, D(2026, 3, 13)).body
+
+
+def test_chat_score_breakdown_matches_the_screen(conn_with_universe, chat_dsn):
+    """The chat's tool runs as chat_reader and gives the screen's own score, now or for a run."""
+    from agent.chat.tools import ToolContext, ToolError, score_breakdown
+
+    c = conn_with_universe
+    for kind, value in (("analyst_sentiment_change", 0.01), ("theme:tariff-pass-through", 4)):
+        c.execute(
+            "INSERT INTO agent.signals (ticker, signal_type, value, as_of, available_at)"
+            " VALUES ('EXM', %s, %s, %s, %s)",
+            (kind, value, AS_OF, AS_OF),
+        )
+    body = {"policy": POLICY.model_dump(mode="json"), "candidates": [{"ticker": "EXM", "score": 9}]}
+    c.execute(
+        "INSERT INTO agent.packets (packet_hash, run_date, as_of, body, created_at)"
+        " VALUES ('brk', %s, %s, %s, %s)",
+        (AS_OF.date(), AS_OF - dt.timedelta(hours=1), Jsonb(body), AS_OF),
+    )
+    run_id = c.execute(
+        "INSERT INTO agent.runs (job_name, run_date, mode, packet_hash, created_at)"
+        " VALUES ('report', %s, 'live', 'brk', %s) RETURNING run_id",
+        (AS_OF.date(), AS_OF),
+    ).fetchone()[0]
+    c.commit()
+    ctx = ToolContext(chat_dsn, AS_OF, policy=POLICY)
+    screened = {r.ticker: r for r in scr.screen(c, ["EXM", "HOT"], AS_OF, POLICY)}
+    out = score_breakdown(ctx, ["$exm", "HOT", "NOPE"])
+    exm, hot, nope = out["stocks"]
+    assert exm["score"] == screened["EXM"].score == round(sum(x["points"] for x in exm["parts"]), 3)
+    assert not screened["HOT"].passed and hot["score"] is None and "above cap" in hot["reason"]
+    assert nope["score"] is None and "no company profile" in nope["reason"]
+    assert "gap" not in out
+    # as the run saw it: the signals arrived an hour later, so they earn nothing there
+    then = score_breakdown(ctx, ["EXM"], run_id=run_id)["stocks"][0]
+    assert then["score"] == pytest.approx(exm["score"] - 1.8) and then["score_in_run"] == 9
+    gap = score_breakdown(ctx, ["EXM", "EXM"])  # one stock named twice: nothing to compare
+    assert len(gap["stocks"]) == 1 and "gap" not in gap
+    for tickers, run in (([], None), (["not a ticker"], None), (["EXM"], run_id + 999)):
+        with pytest.raises(ToolError):
+            score_breakdown(ctx, tickers, run_id=run)
+    with pytest.raises(ToolError, match="unavailable"):
+        score_breakdown(ToolContext(chat_dsn, AS_OF), ["EXM"])

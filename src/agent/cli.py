@@ -884,6 +884,7 @@ def _cmd_bot(args: argparse.Namespace) -> int:
             buyer=_on_demand_buyer(embedder),
             watchlist_seed=list(cfg.universe.watchlist),
             quote=_live_quotes(),
+            policy=cfg.policy,
         )
 
     run_bot(cfg, factory, once=args.once)

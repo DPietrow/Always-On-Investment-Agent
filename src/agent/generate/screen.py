@@ -168,23 +168,99 @@ def latest_signals(conn, ticker: str, as_of: dt.datetime) -> list[dict]:
     return [{"type": t, "value": float(v), "as_of": a.isoformat()} for t, v, a in rows]
 
 
-def score(m: Metrics, sigs: list[dict], sector_tailwind: float, p: PolicyConfig) -> float:
-    s = 0.0
-    if m.beta is not None and p.beta_preferred[0] <= m.beta <= p.beta_preferred[1]:
-        s += 1
-    if m.vol is not None and m.vol <= p.vol_preferred_max:
-        s += 1
+def score_parts(
+    m: Metrics, sigs: list[dict], sector_tailwind: float, p: PolicyConfig
+) -> list[dict]:
+    """Every scoring item with the input it read, its rule and the points it gave. ``score``
+    is their sum, so an explanation built from these parts can't drift from the score."""
     by_type = {x["type"]: x["value"] for x in sigs}
-    if by_type.get("analyst_sentiment_change", 0) > 0:
-        s += 1
-    if by_type.get("earnings_surprise", 0) > 0:
-        s += 0.5
-    if by_type.get("insider_net_buying", 0) > 0:
-        s += 1
-    s += 0.5 * sector_tailwind
-    themes = sum(v for k, v in by_type.items() if k.startswith("theme:"))
-    s += min(1.0, themes / 5)
-    return round(s, 3)
+    lo, hi = p.beta_preferred
+    themes = {
+        k.removeprefix("theme:"): v for k, v in by_type.items() if k.startswith("theme:") and v
+    }
+
+    def part(item: str, value, rule: str, points: float, most: float) -> dict:
+        return {"item": item, "input": value, "rule": rule, "points": points, "max": most}
+
+    def positive(item: str, weight: float) -> dict:
+        v = by_type.get(item)
+        return part(
+            item,
+            v,
+            f"{weight:g} if above 0, whatever the size; otherwise 0 (never negative)",
+            weight if (v or 0) > 0 else 0.0,
+            weight,
+        )
+
+    beta_ok = m.beta is not None and lo <= m.beta <= hi
+    vol_ok = m.vol is not None and m.vol <= p.vol_preferred_max
+    return [
+        part("beta", m.beta, f"1 if between {lo:g} and {hi:g}", float(beta_ok), 1.0),
+        part("volatility", m.vol, f"1 if at most {p.vol_preferred_max:g}", float(vol_ok), 1.0),
+        positive("analyst_sentiment_change", 1.0),
+        positive("earnings_surprise", 0.5),
+        positive("insider_net_buying", 1.0),
+        part(
+            "sector_macro_tailwind",
+            sector_tailwind,
+            "0.5 x the sector's tailwind (-1 to 1)",
+            0.5 * sector_tailwind,
+            0.5,
+        ),
+        part(
+            "theme_mentions",
+            themes,
+            "total mentions / 5, at most 1; counts mentions, good or bad for the company",
+            min(1.0, sum(themes.values()) / 5),
+            1.0,
+        ),
+    ]
+
+
+def score(m: Metrics, sigs: list[dict], sector_tailwind: float, p: PolicyConfig) -> float:
+    return round(sum(x["points"] for x in score_parts(m, sigs, sector_tailwind, p)), 3)
+
+
+def sector_tailwinds(conn, as_of: dt.datetime) -> dict[str, float]:
+    rows = conn.execute(
+        """SELECT DISTINCT ON (ticker) ticker, value FROM agent.signals
+           WHERE signal_type = 'macro_tailwind' AND available_at <= %s
+           ORDER BY ticker, as_of DESC""",
+        (as_of,),
+    ).fetchall()
+    return {etf: float(v or 0) for etf, v in rows}
+
+
+def score_breakdown(
+    conn: psycopg.Connection, tickers: Sequence[str], as_of: dt.datetime, policy: PolicyConfig
+) -> list[dict]:
+    """The score of each ticker as of ``as_of``, item by item, for explaining it (chat).
+    Checks the hard caps only: owner constraints and portfolio limits are not read here."""
+    spy_rows = _prices(conn, "SPY", as_of, (as_of - dt.timedelta(days=BETA_WEEKS * 7 + 14)).date())
+    spy_weekly = weekly_returns(daily_returns(spy_rows))
+    tailwinds = sector_tailwinds(conn, as_of)
+    out = []
+    for t in tickers:
+        prof = conn.execute(
+            "SELECT sector_etf, sic FROM core.company_profile WHERE ticker = %s", (t,)
+        ).fetchone()
+        if prof is None or prof[1] in NON_OPERATING_SIC:
+            why = "no company profile in the database" if prof is None else "a fund, ETF or trust"
+            out.append({"ticker": t, "score": None, "reason": f"not scored: {why}"})
+            continue
+        m = compute_metrics(conn, t, spy_weekly, as_of)
+        parts = score_parts(m, latest_signals(conn, t, as_of), tailwinds.get(prof[0], 0.0), policy)
+        reasons = hard_limit_reasons(m, policy)
+        out.append(
+            {
+                "ticker": t,
+                # like the screen: a stock over a hard cap is screened out, not scored
+                "score": None if reasons else round(sum(x["points"] for x in parts), 3),
+                **({"reason": "screened out: " + "; ".join(reasons)} if reasons else {}),
+                "parts": parts,
+            }
+        )
+    return out
 
 
 def screen(
@@ -202,14 +278,7 @@ def screen(
             (list(tickers),),
         )
     }
-    tailwinds = dict(
-        conn.execute(
-            """SELECT DISTINCT ON (ticker) ticker, value FROM agent.signals
-           WHERE signal_type = 'macro_tailwind' AND available_at <= %s
-           ORDER BY ticker, as_of DESC""",
-            (as_of,),
-        ).fetchall()
-    )
+    tailwinds = sector_tailwinds(conn, as_of)
     results = []
     for t in sorted(set(tickers)):
         if t not in profiles or profiles[t][3] in NON_OPERATING_SIC:
@@ -224,7 +293,7 @@ def screen(
         sigs = latest_signals(conn, t, as_of)
         r = ScreenResult(t, name, etf, m, not reasons, reasons, signals=sigs, sic=sic, cik=cik)
         if r.passed:
-            r.score = score(m, sigs, float(tailwinds.get(etf, 0) or 0), policy)
+            r.score = score(m, sigs, tailwinds.get(etf, 0.0), policy)
         results.append(r)
     results.sort(key=rank_key)
     return results
