@@ -105,6 +105,34 @@ def test_on_demand_buy_candidates_returns_the_posted_analysis(rt):
     )
 
 
+def test_on_demand_failed_run_does_not_use_the_daily_limit(rt):
+    """Owner 2026-12-18: a run that failed, or was killed mid-run, isn't one of the day's two."""
+    r = rt(at_et(FRI, 21))
+
+    def boom(ctx):
+        raise ConnectionError("model unreachable")
+
+    def ok(ctx):
+        ctx.extra["run_id"] = None
+
+    for _ in range(3):  # more failures than the limit allows runs
+        failed = runner.on_demand_buy_candidates(r, boom)
+        assert failed["status"].startswith("failed") and failed["runs_left_today"] == 2
+    with psycopg.connect(rt.owner) as c:  # killed by a shutdown: the row stays 'running'
+        c.execute(
+            "INSERT INTO agent.job_runs (job_name, mode, started_at, status)"
+            " VALUES ('buy-candidates-chat', 'live', %s, 'running')",
+            (at_et(FRI, 20),),
+        )
+        c.commit()
+    check = runner.on_demand_buy_candidates(r, ok, check_only=True)
+    assert (check["used_today"], check["runs_left_today"]) == (0, 2)
+    assert runner.on_demand_buy_candidates(r, ok)["runs_left_today"] == 1
+    assert runner.on_demand_buy_candidates(r, boom)["runs_left_today"] == 1
+    assert runner.on_demand_buy_candidates(r, ok)["runs_left_today"] == 0
+    assert runner.on_demand_buy_candidates(r, ok)["status"] == "daily limit reached"
+
+
 def test_on_demand_buy_candidates_capped_per_day(rt):
     from agent.generate.ledger import ON_DEMAND_BUY_JOB
 
@@ -200,7 +228,7 @@ def test_single_stock_run_checks_coverage_before_spending(rt):
             raise RuntimeError("bad output")
 
         failed = runner.on_demand_buy_candidates(r, boom, ticker="ZZFO")
-        assert failed["status"].startswith("failed") and failed["runs_left_today"] == 0
+        assert failed["status"].startswith("failed") and failed["runs_left_today"] == 1
     finally:
         with psycopg.connect(rt.owner) as c:
             c.execute("DELETE FROM core.prices_daily WHERE ticker = 'ZZFO'")

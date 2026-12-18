@@ -326,7 +326,7 @@ def _buy_candidates(
         ctx.extra["run_id"] = run_report(ctx, deps, kind="buy-candidates")
 
 
-ON_DEMAND_PER_DAY = 2  # owner decision 2026-12-06
+ON_DEMAND_PER_DAY = 2  # completed runs; owner decision 2026-12-06
 ON_DEMAND_DEFAULT_S = 180.0
 
 
@@ -382,9 +382,10 @@ def on_demand_buy_candidates(
     check_only: bool = False,
     ticker: str | None = None,
 ) -> dict:
-    """The owner's "buy candidates now" from chat: at most ON_DEMAND_PER_DAY runs a day (ET),
-    one at a time. Returns a summary for the chat model; the report itself is posted in #chat
-    with a thread. ``handler``: tests swap in a fake run. ``ticker``: run one stock through
+    """The owner's "buy candidates now" from chat: at most ON_DEMAND_PER_DAY completed runs a
+    day (ET), one at a time; a run that failed or was killed doesn't count (owner 2026-12-18).
+    Returns a summary for the chat model; the report itself is posted in #chat with a thread.
+    ``handler``: tests swap in a fake run. ``ticker``: run one stock through
     the analysis (owner request 2026-12-16): it is screened and ranked with the whole
     universe, and is the run's only candidate."""
     from agent.clock import at_et
@@ -392,7 +393,7 @@ def on_demand_buy_candidates(
 
     with psycopg.connect(rt.dsn("agent_reader")) as conn:
         used = conn.execute(
-            "SELECT count(*) FROM agent.job_runs WHERE job_name = %s AND status <> 'skipped'"
+            "SELECT count(*) FROM agent.job_runs WHERE job_name = %s AND status = 'success'"
             " AND started_at >= %s",
             (ON_DEMAND_BUY_JOB, at_et(rt.clock.today(), 0)),
         ).fetchone()[0]
@@ -431,11 +432,11 @@ def on_demand_buy_candidates(
         result = run_job(ON_DEMAND_BUY_JOB, ctx, {ON_DEMAND_BUY_JOB: fn})
         if result.status == "skipped":
             return {"status": "a run is already in progress; wait for it to post"}
-        if result.status != "success":  # a failed run still counts against the limit
+        if result.status != "success":
             return {
-                "status": "failed, nothing posted",
+                "status": "failed, nothing posted (nothing used from today's limit)",
                 "error": result.error,
-                "runs_left_today": max(ON_DEMAND_PER_DAY - used - 1, 0),
+                "runs_left_today": ON_DEMAND_PER_DAY - used,
             }
         run_id = ctx.extra.get("run_id")
         picks = conn.execute(

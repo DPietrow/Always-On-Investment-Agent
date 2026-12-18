@@ -204,14 +204,15 @@ BUY_SCHEMA = {
     "description": (
         "Run a fresh buy-candidates analysis now (the deeper model, same as the scheduled run "
         "before each contribution) and post it in #chat with a thread. Only when the owner asks "
-        "for buy candidates or picks now. At most 2 a day; takes a few minutes. Returns the "
-        "posted picks and the full posted analysis (`report`); afterwards reply with a short "
-        "summary, not the whole report. With check_only: true it runs nothing and returns how "
-        "many runs are left today. With `ticker` (when the owner asks to run one stock through "
-        "the analysis) it screens and ranks the whole universe as usual but analyzes only that "
-        "stock: its screen result and rank, the full deep-dive, and whether it is a pick. The "
-        "policy's caps still apply: a stock that fails them is analyzed but can't be a pick. "
-        "A ticker with no data in the database is refused before running, without using a run."
+        "for buy candidates or picks now. At most 2 a day (a failed run doesn't count); takes a "
+        "few minutes. Returns the posted picks and the full posted analysis (`report`); "
+        "afterwards reply with a short summary, not the whole report. With check_only: true it "
+        "runs nothing and returns how many runs are left today. With `ticker` (when the owner "
+        "asks to run one stock through the analysis) it screens and ranks the whole universe as "
+        "usual but analyzes only that stock: its screen result and rank, the full deep-dive, and "
+        "whether it is a pick. The policy's caps still apply: a stock that fails them is analyzed "
+        "but can't be a pick. A ticker with no data in the database is refused before running, "
+        "without using a run."
     ),
     "input_schema": {
         "type": "object",

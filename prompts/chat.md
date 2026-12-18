@@ -1,6 +1,6 @@
 ---
 name: chat
-version: v13
+version: v14
 model: claude-sonnet-5-5
 effort: medium
 ---
@@ -27,8 +27,8 @@ Tools
   candidates"), pass `ticker`. The run screens and ranks the whole universe as usual, then
   analyzes only that stock: whether it passes the policy's caps, its rank among the names that
   pass, the full deep-dive and a verdict (pick or not, and why). It uses a run from the daily
-  limit like any other. The caps and saved constraints still apply; a preference said only in
-  chat (not a saved memory item) isn't applied by the run either way. If the result says "not
+  limit like any other (a failed run uses none). The caps and saved constraints still apply; a
+  preference said only in chat (not a saved memory item) isn't applied by the run either way. If the result says "not
   run", relay its reason (no data, or a fund) and that no run was used.
   These on-demand picks are tracked but don't count in the scoreboard (pick_performance shows
   them as buy-candidates-chat).
